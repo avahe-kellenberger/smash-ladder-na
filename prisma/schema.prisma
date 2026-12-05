@@ -318,6 +318,7 @@ model User {
   characterGuideVotes         CharacterGuideVote[]
   characterGuideFlags         CharacterGuideFlag[]
   characterGuideSubscriptions CharacterGuideSubscription[]
+  consoleLinks                ConsoleLink[]
   apiTokens                   ApiToken[]
   kofiDonationsMatched        KofiDonation[]
   matchStreams                MatchStream[]
@@ -769,10 +770,8 @@ model PushSubscription {
   @@index([userId])
 }
 
-// Personal access tokens for external clients (e.g. the Switch UI) to hit
-// /api/v1/* as a specific player — see lib/api-tokens.ts. Only the hash is
-// ever stored; the raw value is shown once at creation time and can't be
-// recovered afterward, same reasoning as a password.
+// Personal access tokens allow clients to access /api/v1/* as a specific player (see lib/api-tokens.ts).
+// Manual tokens are shown once, while pairing tokens are derived from the device secret during pairing.
 model ApiToken {
   id         String    @id @default(cuid())
   userId     String
@@ -876,4 +875,22 @@ model KofiDonation {
   matchedUser       User?    @relation(fields: [matchedUserId], references: [id], onDelete: SetNull)
 
   @@index([isPublic, createdAt])
+}
+
+// A short-lived request to link a switch to an account.
+model ConsoleLink {
+  code       String   @id
+  secretHash String   @unique
+  tokenHash  String
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+
+  @@index([expiresAt])
+}
+
+model ConsoleLinkLimit {
+  key       String   @id
+  count     Int
+  expiresAt DateTime
 }

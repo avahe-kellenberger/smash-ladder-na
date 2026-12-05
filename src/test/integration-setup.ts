@@ -5,6 +5,8 @@ import { prisma } from "@/lib/db";
 // settings, so this stays correct even if a model's onDelete behavior
 // changes later.
 beforeEach(async () => {
+  await prisma.consoleLink.deleteMany();
+  await prisma.consoleLinkLimit.deleteMany();
   await prisma.ratingHistory.deleteMany();
   await prisma.matchGame.deleteMany();
   await prisma.matchComment.deleteMany();

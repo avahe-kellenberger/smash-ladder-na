@@ -7,8 +7,13 @@ import { LocalizedError } from "@/lib/localized-error";
 // a DB read alone can't hand out something usable.
 const TOKEN_PREFIX = "snma_";
 
-function hashToken(rawToken: string) {
+export function hashToken(rawToken: string) {
   return createHash("sha256").update(rawToken).digest("hex");
+}
+
+// Derive the token from the device secret during polling so the server does not need to store the raw token.
+export function deriveConsoleToken(deviceSecret: string) {
+  return TOKEN_PREFIX + createHash("sha256").update("console-link\0").update(deviceSecret).digest("base64url");
 }
 
 export async function generateApiToken(userId: string, name: string) {
@@ -63,7 +68,7 @@ export async function resolveApiUser(request: Request): Promise<string | null> {
   // or fail the actual request just because this bookkeeping write hiccups.
   prisma.apiToken
     .update({ where: { tokenHash: hashToken(rawToken) }, data: { lastUsedAt: new Date() } })
-    .catch(() => {});
+    .catch(() => { });
 
   return token.userId;
 }
