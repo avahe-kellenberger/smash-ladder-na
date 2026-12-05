@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveApiUser } from "@/lib/api-tokens";
+import { effectiveArenaPassword } from "@/lib/arena";
+import { getRoomHostId } from "@/lib/matches";
 import {
   getActiveLobbyEntry,
   joinLobbyAndTryPair,
@@ -18,6 +20,22 @@ export async function GET(request: Request) {
   // as the web UI's poller, so renew the spot the same way (see
   // LOBBY_ENTRY_TTL_MS) — otherwise a waiting API client lapses mid-wait.
   if (entry?.status === "WAITING") await touchWaitingLobbyEntry(userId);
+  if (entry?.status === "PAIRED" && entry.match) {
+    const hostId = getRoomHostId(entry.match);
+    const host = hostId === entry.match.player1Id ? entry.match.player1 : entry.match.player2;
+
+    return NextResponse.json({
+      entry: {
+        ...entry,
+        match: {
+          ...entry.match,
+          isHost: hostId === userId,
+          arenaPassword: effectiveArenaPassword(host),
+        },
+      },
+    });
+  }
+
   return NextResponse.json({ entry });
 }
 
