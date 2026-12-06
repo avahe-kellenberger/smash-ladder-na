@@ -232,6 +232,31 @@ describe("requestDisputeResolution", () => {
     expect(await listDisputedGames()).toHaveLength(0);
   });
 
+  it("resolves the game when both players vote at the same time", async () => {
+    const p1 = await createTestUser();
+    const p2 = await createTestUser();
+    const match = await prisma.ratingMatch.create({
+      data: {
+        player1Id: p1.id,
+        player2Id: p2.id,
+        status: MatchStatus.PENDING_REPORT,
+        expiresAt: new Date(),
+      },
+    });
+    await createDisputedGame(match.id, p1.id, p2.id);
+
+    const results = await Promise.all([
+      requestDisputeResolution(p1.id, match.id, 1, p1.id),
+      requestDisputeResolution(p2.id, match.id, 1, p1.id),
+    ]);
+    expect(results.filter((result) => result.resolved)).toHaveLength(1);
+
+    const game = await prisma.matchGame.findUniqueOrThrow({
+      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
+    });
+    expect(game.winnerId).toBe(p1.id);
+  });
+
   it("confirms the match and applies Elo when the resolved game decides the set", async () => {
     const p1 = await createTestUser({ rating: 1500 });
     const p2 = await createTestUser({ rating: 1500 });

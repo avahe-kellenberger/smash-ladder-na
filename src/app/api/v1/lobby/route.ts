@@ -52,6 +52,13 @@ export async function GET(request: Request) {
       return {
         number: game.gameNumber,
         underReview: game.disputeRequestedAt !== null,
+        youReportedWon: (isReporter ? game.reportedWinnerId : game.secondReportWinnerId) === userId,
+        resolutionVote: game.disputeResolutionById && game.disputeResolutionWinnerId
+          ? {
+            yours: game.disputeResolutionById === userId,
+            youWon: game.disputeResolutionWinnerId === userId,
+          }
+          : null,
         yourConfirmed: !!(isReporter ? game.reporterConfirmedAt : game.secondReporterConfirmedAt),
         opponentConfirmed: !!(isReporter ? game.secondReporterConfirmedAt : game.reporterConfirmedAt),
       };

@@ -172,6 +172,13 @@ export async function requestDisputeResolution(userId: string, matchId: string, 
         });
       }
 
+      // Serialize votes so simultaneous submissions cannot overwrite each other.
+      await tx.$queryRaw`
+        SELECT id FROM "MatchGame"
+        WHERE "matchId" = ${matchId} AND "gameNumber" = ${gameNumber}
+        FOR UPDATE
+      `;
+
       const game = await tx.matchGame.findUnique({
         where: { matchId_gameNumber: { matchId, gameNumber } },
       });

@@ -5,10 +5,11 @@ import { requireNotBanned } from "@/lib/account";
 import { resolveApiUser } from "@/lib/api-tokens";
 import { getActiveLobbyEntry } from "@/lib/lobby";
 import { prisma } from "@/lib/db";
-import { getMatchActionSummary } from "@/lib/match-action-summary";
+import { getMatchActionSummary, isDisputedGame } from "@/lib/match-action-summary";
+import { requestDisputeResolution } from "@/lib/disputes";
 import { LocalizedError } from "@/lib/localized-error";
 import {
-  acceptProposedStage, declineProposedStage, pickGameCharacter, pickGameStage, pickSameStage,
+  acceptProposedStage, declineProposedStage, escalateGameDispute, pickGameCharacter, pickGameStage, pickSameStage,
   proposeGameStage, reportGameResult, startFirstGame, strikeGameStage, strikeSameBans, unstrikeLastGameStage,
   withdrawProposedStage,
 } from "@/lib/match-games";
@@ -31,6 +32,17 @@ const requestSchema = z.discriminatedUnion("action", [
   z.object({
     matchId: z.string().min(1),
     action: z.literal("report"),
+    gameNumber: z.number().int().positive(),
+    won: z.boolean(),
+  }),
+  z.object({
+    matchId: z.string().min(1),
+    action: z.literal("dispute"),
+    gameNumber: z.number().int().positive(),
+  }),
+  z.object({
+    matchId: z.string().min(1),
+    action: z.literal("resolve-dispute"),
     gameNumber: z.number().int().positive(),
     won: z.boolean(),
   }),
@@ -80,7 +92,12 @@ export async function POST(request: Request) {
 
     const current = getMatchActionSummary(userId, match, games);
     if (parsed.data.action === "report") {
-      if (current.kind !== "report-game" || !current.mine || current.gameNumber !== parsed.data.gameNumber) {
+      const gameNumber = parsed.data.gameNumber;
+      const disputedGame = games.find((game) => game.gameNumber === gameNumber && isDisputedGame(game));
+      const canReportCurrent = current.kind === "report-game" && current.mine &&
+        current.gameNumber === gameNumber;
+
+      if (!canReportCurrent && (!disputedGame || disputedGame.disputeRequestedAt)) {
         return NextResponse.json(
           { error: "Game reporting is no longer available" },
           { status: 409 },
@@ -89,6 +106,34 @@ export async function POST(request: Request) {
 
       await reportGameResult(userId, match.id, parsed.data.gameNumber, parsed.data.won);
       return NextResponse.json({ ok: true });
+    }
+
+    if (parsed.data.action === "dispute" || parsed.data.action === "resolve-dispute") {
+      const gameNumber = parsed.data.gameNumber;
+      const game = games.find((game) => game.gameNumber === gameNumber);
+      if (!game || !isDisputedGame(game)) {
+        return NextResponse.json(
+          { error: "Game dispute is no longer available" },
+          { status: 409 },
+        );
+      }
+
+      if (parsed.data.action === "dispute") {
+        await escalateGameDispute(userId, match.id, gameNumber);
+        return NextResponse.json({ ok: true });
+      }
+
+      if (!game.disputeRequestedAt) {
+        return NextResponse.json(
+          { error: "Game is not under review" },
+          { status: 409 },
+        );
+      }
+
+      const opponentId = match.player1Id === userId ? match.player2Id : match.player1Id;
+      const winnerId = parsed.data.won ? userId : opponentId;
+      const result = await requestDisputeResolution(userId, match.id, gameNumber, winnerId);
+      return NextResponse.json({ ok: true, ...result });
     }
 
     if (

@@ -69,6 +69,22 @@ async function createMatch() {
   return { firstMatch, secondMatch, hostToken, guestToken, hostId, guestId };
 }
 
+async function createContestedGame() {
+  const match = await createMatch();
+  const { firstMatch, hostId, guestId } = match;
+  const matchId = firstMatch.id;
+
+  await startFirstGame(hostId, matchId);
+  await pickGameCharacter(hostId, matchId, 1, "Mario");
+  await pickGameCharacter(guestId, matchId, 1, "Fox");
+  await proposeGameStage(hostId, matchId, 1, "Battlefield");
+  await acceptProposedStage(guestId, matchId, 1);
+  await reportGameResult(hostId, matchId, 1, true);
+  await reportGameResult(guestId, matchId, 1, true);
+
+  return { ...match, matchId };
+}
+
 test("matched players receive the host's arena details", async () => {
   const { firstMatch, secondMatch, hostToken, guestToken } = await createMatch();
   const hostPassword = firstMatch.isHost ? "1234" : "5678";
@@ -142,7 +158,14 @@ test("players see reported and disputed results", async () => {
   const disputedMatch = await getLobbyMatch(hostToken);
   expect(disputedMatch.game.number).toBe(2);
   expect(disputedMatch.disputedGames).toEqual([
-    { number: 1, underReview: false, yourConfirmed: false, opponentConfirmed: false },
+    {
+      number: 1,
+      underReview: false,
+      youReportedWon: true,
+      resolutionVote: null,
+      yourConfirmed: false,
+      opponentConfirmed: false,
+    },
   ]);
 
   await escalateGameDispute(hostId, matchId, 1);
@@ -157,8 +180,8 @@ test("players see reported and disputed results", async () => {
   expect(resolvedMatch.score).toEqual({ yours: 1, opponent: 0 });
 });
 
-test("players can see a dispute in the final game", async () => {
-  const { firstMatch, hostToken, hostId, guestId } = await createMatch();
+test("console players can review and resolve a dispute in the final game", async () => {
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
   const matchId = firstMatch.id;
   // The first four games end 2-2. In games 2-5, the previous winner picks first.
   const winners = [hostId, hostId, guestId, guestId];
@@ -188,9 +211,20 @@ test("players can see a dispute in the final game", async () => {
   const disputedMatch = await getLobbyMatch(hostToken);
   expect(disputedMatch.game).toMatchObject({ number: 5, phase: "disputed" });
 
-  await escalateGameDispute(hostId, matchId, 5);
+  const review = await postGameAction(hostToken, matchId, "dispute", { gameNumber: 5 });
+  expect(review.status).toBe(200);
   const reviewedMatch = await getLobbyMatch(hostToken);
   expect(reviewedMatch.game).toMatchObject({ number: 5, phase: "under-review" });
+
+  const hostVote = await postGameAction(hostToken, matchId, "resolve-dispute", { gameNumber: 5, won: true });
+  expect(hostVote.status).toBe(200);
+
+  const guestVote = await postGameAction(guestToken, matchId, "resolve-dispute", { gameNumber: 5, won: false });
+  expect(guestVote.status).toBe(200);
+
+  const resolvedMatch = await getLobbyMatch(hostToken);
+  expect(resolvedMatch.status).toBe("CONFIRMED");
+  expect(resolvedMatch.disputedGames).toEqual([]);
 });
 
 test("rejects invalid room code requests", async () => {
@@ -468,4 +502,63 @@ test("console players can report and confirm a game result", async () => {
   const nextMatch = await getLobbyMatch(hostToken);
   expect(nextMatch.game.number).toBe(2);
   expect(nextMatch.score).toEqual({ yours: 1, opponent: 0 });
+});
+
+test("console players can resolve a contested earlier game while the set continues", async () => {
+  const { matchId, hostToken, guestToken } = await createContestedGame();
+
+  const contested = await getLobbyMatch(guestToken);
+  expect(contested.game.number).toBe(2);
+  expect(contested.disputedGames[0]).toMatchObject({ number: 1, youReportedWon: true });
+
+  const confirm = await postGameAction(hostToken, matchId, "report", { gameNumber: 1, won: true });
+  expect(confirm.status).toBe(200);
+
+  const afterConfirmation = await getLobbyMatch(guestToken);
+  expect(afterConfirmation.disputedGames[0].opponentConfirmed).toBe(true);
+
+  const change = await postGameAction(guestToken, matchId, "report", { gameNumber: 1, won: false });
+  expect(change.status).toBe(200);
+
+  const resolvedMatch = await getLobbyMatch(hostToken);
+  expect(resolvedMatch.disputedGames).toEqual([]);
+
+  const stale = await postGameAction(hostToken, matchId, "dispute", { gameNumber: 1 });
+  expect(stale.status).toBe(409);
+});
+
+test("console players can request review and agree on a disputed result", async () => {
+  const { matchId, hostToken, guestToken } = await createContestedGame();
+
+  const earlyVote = await postGameAction(hostToken, matchId, "resolve-dispute", { gameNumber: 1, won: true });
+  expect(earlyVote.status).toBe(409);
+
+  const review = await postGameAction(hostToken, matchId, "dispute", { gameNumber: 1 });
+  expect(review.status).toBe(200);
+
+  const reviewedMatch = await getLobbyMatch(guestToken);
+  expect(reviewedMatch.disputedGames[0].underReview).toBe(true);
+
+  const vote = await postGameAction(hostToken, matchId, "resolve-dispute", { gameNumber: 1, won: true });
+  expect(await vote.json()).toMatchObject({ ok: true, resolved: false });
+
+  const pendingVote = await getLobbyMatch(guestToken);
+  expect(pendingVote.disputedGames[0].resolutionVote).toEqual({
+    yours: false,
+    youWon: false,
+  });
+
+  const disagreement = await postGameAction(guestToken, matchId, "resolve-dispute", { gameNumber: 1, won: true });
+  expect(await disagreement.json()).toMatchObject({ ok: true, stillDisputed: true });
+
+  const afterDisagreement = await getLobbyMatch(hostToken);
+  expect(afterDisagreement.disputedGames[0].resolutionVote).toBeNull();
+
+  await postGameAction(hostToken, matchId, "resolve-dispute", { gameNumber: 1, won: true });
+
+  const agreement = await postGameAction(guestToken, matchId, "resolve-dispute", { gameNumber: 1, won: false });
+  expect(await agreement.json()).toMatchObject({ ok: true, resolved: true });
+
+  const resolvedMatch = await getLobbyMatch(hostToken);
+  expect(resolvedMatch.disputedGames).toEqual([]);
 });
