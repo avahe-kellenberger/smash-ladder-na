@@ -577,7 +577,7 @@ describe("setMatchRoomCode", () => {
     const match = await prisma.$transaction((tx) => createDirectMatch(tx, a.id, b.id, PairingMethod.REMATCH));
     const hostId = getRoomHostId(match);
 
-    await setMatchRoomCode(hostId, match.id, "AB123");
+    await setMatchRoomCode(hostId, match, "AB123");
 
     const updated = await prisma.ratingMatch.findUniqueOrThrow({ where: { id: match.id } });
     expect(updated.roomCode).toBe("AB123");
@@ -591,7 +591,7 @@ describe("setMatchRoomCode", () => {
     const hostId = getRoomHostId(match);
     const nonHostId = hostId === a.id ? b.id : a.id;
 
-    await expect(setMatchRoomCode(nonHostId, match.id, "AB123")).rejects.toThrow(/assigned host/i);
+    await expect(setMatchRoomCode(nonHostId, match, "AB123")).rejects.toThrow(/assigned host/i);
   });
 });
 

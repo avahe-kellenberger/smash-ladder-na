@@ -141,7 +141,8 @@ export async function submitRoomCode(
   const roomCode = String(formData.get("roomCode") ?? "").trim();
   try {
     await requireNotBanned(userId); // still a ranked-lobby action, mid-match
-    await setMatchRoomCode(userId, matchId, roomCode);
+    const match = await prisma.ratingMatch.findUnique({ where: { id: matchId } });
+    await setMatchRoomCode(userId, match, roomCode);
   } catch (err) {
     return { error: errorMessage(err, await getLang()), savedValue: null };
   }

@@ -1,7 +1,7 @@
 import { after } from "next/server";
 import { asLang, type Lang } from "@/lib/lang";
 import { prisma, TX_OPTIONS, withTransientRetry } from "@/lib/db";
-import { Prisma } from "@/generated/prisma/client";
+import { Prisma, type RatingMatch } from "@/generated/prisma/client";
 import { LobbyEntryStatus, MatchMode, MatchStatus, PairingMethod, UserStatus } from "@/generated/prisma/enums";
 import { getLatestMatchForUser, getRoomHostId, getUnresolvedMatchForUser } from "@/lib/matches";
 import { regionReachAllows, regionReachFilter } from "@/lib/regions";
@@ -1157,8 +1157,7 @@ export async function cancelLobbyEntry(userId: string) {
   });
 }
 
-export async function setMatchRoomCode(userId: string, matchId: string, roomCode: string) {
-  const match = await prisma.ratingMatch.findUnique({ where: { id: matchId } });
+export async function setMatchRoomCode(userId: string, match: RatingMatch | null, roomCode: string) {
   if (!match) throw new LocalizedError({ en: "Match not found", es: "Partida no encontrada" });
   if (match.player1Id !== userId && match.player2Id !== userId) {
     throw new LocalizedError({
@@ -1181,7 +1180,7 @@ export async function setMatchRoomCode(userId: string, matchId: string, roomCode
     });
   }
   await prisma.ratingMatch.update({
-    where: { id: matchId },
+    where: { id: match.id },
     data: { roomCode, roomCodeSetById: userId },
   });
 }
