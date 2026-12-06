@@ -9,7 +9,7 @@ import { getMatchActionSummary } from "@/lib/match-action-summary";
 import { LocalizedError } from "@/lib/localized-error";
 import {
   acceptProposedStage, declineProposedStage, pickGameCharacter, pickGameStage, pickSameStage,
-  proposeGameStage, startFirstGame, strikeGameStage, strikeSameBans, unstrikeLastGameStage,
+  proposeGameStage, reportGameResult, startFirstGame, strikeGameStage, strikeSameBans, unstrikeLastGameStage,
   withdrawProposedStage,
 } from "@/lib/match-games";
 
@@ -27,6 +27,12 @@ const requestSchema = z.discriminatedUnion("action", [
     action: z.enum(["strike", "pick-stage", "propose"]),
     gameNumber: z.number().int().positive(),
     stage: z.string().min(1),
+  }),
+  z.object({
+    matchId: z.string().min(1),
+    action: z.literal("report"),
+    gameNumber: z.number().int().positive(),
+    won: z.boolean(),
   }),
   z.object({
     matchId: z.string().min(1),
@@ -73,6 +79,18 @@ export async function POST(request: Request) {
     });
 
     const current = getMatchActionSummary(userId, match, games);
+    if (parsed.data.action === "report") {
+      if (current.kind !== "report-game" || !current.mine || current.gameNumber !== parsed.data.gameNumber) {
+        return NextResponse.json(
+          { error: "Game reporting is no longer available" },
+          { status: 409 },
+        );
+      }
+
+      await reportGameResult(userId, match.id, parsed.data.gameNumber, parsed.data.won);
+      return NextResponse.json({ ok: true });
+    }
+
     if (
       (current.kind !== "pick-character" && current.kind !== "stage") ||
       current.gameNumber !== parsed.data.gameNumber

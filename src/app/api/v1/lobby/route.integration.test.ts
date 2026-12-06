@@ -429,3 +429,43 @@ test("console stage shortcuts repeat previous bans and the last stage", async ()
   const finalMatch = await getLobbyMatch(hostToken);
   expect(finalMatch.game.stage).toBe(stages[3]);
 });
+
+test("console players can report and confirm a game result", async () => {
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
+  const matchId = firstMatch.id;
+
+  await startFirstGame(hostId, matchId);
+  await pickGameCharacter(hostId, matchId, 1, "Mario");
+  await pickGameCharacter(guestId, matchId, 1, "Fox");
+  await proposeGameStage(hostId, matchId, 1, "Battlefield");
+  await acceptProposedStage(guestId, matchId, 1);
+
+  const report = await postGameAction(hostToken, matchId, "report", {
+    gameNumber: 1,
+    won: true,
+  });
+  expect(report.status).toBe(200);
+
+  const duplicate = await postGameAction(hostToken, matchId, "report", {
+    gameNumber: 1,
+    won: true,
+  });
+  expect(duplicate.status).toBe(409);
+
+  const guestMatch = await getLobbyMatch(guestToken);
+  expect(guestMatch.game).toMatchObject({
+    phase: "confirm-result",
+    opponentReportedYouWon: false,
+    yourTurn: true,
+  });
+
+  const confirmation = await postGameAction(guestToken, matchId, "report", {
+    gameNumber: 1,
+    won: false,
+  });
+  expect(confirmation.status).toBe(200);
+
+  const nextMatch = await getLobbyMatch(hostToken);
+  expect(nextMatch.game.number).toBe(2);
+  expect(nextMatch.score).toEqual({ yours: 1, opponent: 0 });
+});
