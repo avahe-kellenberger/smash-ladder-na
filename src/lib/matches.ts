@@ -485,7 +485,7 @@ export async function requestRematch(userId: string, matchId: string) {
       });
       if (eitherQueued) return;
 
-      await createDirectMatch(
+      const rematch = await createDirectMatch(
         tx,
         match.player1Id,
         match.player2Id,
@@ -494,6 +494,11 @@ export async function requestRematch(userId: string, matchId: string) {
         match.player2IsPracticing,
         match.mode,
       );
+      // A rematch uses the same arena and host as the previous set.
+      await tx.ratingMatch.update({
+        where: { id: rematch.id },
+        data: { roomCode: match.roomCode, roomCodeSetById: getRoomHostId(match) },
+      });
     }, TX_OPTIONS),
   );
 }

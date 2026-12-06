@@ -1,16 +1,41 @@
 import { expect, test } from "vitest";
 import { GET, POST } from "./route";
+import { POST as updateMatch } from "./finished-match-action/route";
 import { POST as setRoomCode } from "./match-room-code/route";
 import { generateApiToken } from "@/lib/api-tokens";
 import { createTestUser } from "@/test/factories";
-import { prisma } from "@/lib/db";
-import { MatchStatus } from "@/generated/prisma/enums";
+import { requestDisputeResolution } from "@/lib/disputes";
+import { requestMutualCancel } from "@/lib/matches";
+import {
+  CHARACTER_TIMEOUT_MS,
+  REPORT_TIMEOUT_MS,
+  STRIKE_TIMEOUT_MS,
+  acceptProposedStage,
+  escalateGameDispute,
+  pickGameCharacter,
+  proposeGameStage,
+  reportGameResult,
+  startFirstGame,
+} from "@/lib/match-games";
 
 function createLobbyRequest(token: string, method: string) {
   return new Request("http://localhost/api/v1/lobby", {
     method,
     headers: { Authorization: `Bearer ${token}` },
   });
+}
+
+async function getLobbyMatch(token: string) {
+  const response = await GET(createLobbyRequest(token, "GET"));
+  const body = await response.json();
+  return body.entry.match;
+}
+
+function expectTimeRemaining(seconds: number, timeoutMs: number) {
+  const timeoutSeconds = timeoutMs / 1000;
+  const elapsedTimeAllowanceSeconds = 30;
+  expect(seconds).toBeGreaterThan(timeoutSeconds - elapsedTimeAllowanceSeconds);
+  expect(seconds).toBeLessThanOrEqual(timeoutSeconds);
 }
 
 function createRoomCodeRequest(token: string, matchId: string, roomCode: string) {
@@ -22,22 +47,23 @@ function createRoomCodeRequest(token: string, matchId: string, roomCode: string)
 }
 
 async function createMatch() {
-  const first = await createTestUser({ arenaPassword: "1234" });
-  const second = await createTestUser({ arenaPassword: "5678" });
+  const notificationsDisabled = ["DM_MATCH_FOUND", "DM_MATCH_REPORTS", "DM_DISPUTES"];
+  const first = await createTestUser({ arenaPassword: "1234", notificationsDisabled });
+  const second = await createTestUser({ arenaPassword: "5678", notificationsDisabled });
   const firstToken = await generateApiToken(first.id, "switch");
   const secondToken = await generateApiToken(second.id, "switch");
 
   expect((await POST(createLobbyRequest(firstToken, "POST"))).status).toBe(200);
   expect((await POST(createLobbyRequest(secondToken, "POST"))).status).toBe(200);
 
-  const firstResponse = await (await GET(createLobbyRequest(firstToken, "GET"))).json();
-  const secondResponse = await (await GET(createLobbyRequest(secondToken, "GET"))).json();
-  const firstMatch = firstResponse.entry.match;
-  const secondMatch = secondResponse.entry.match;
+  const firstMatch = await getLobbyMatch(firstToken);
+  const secondMatch = await getLobbyMatch(secondToken);
   const hostToken = firstMatch.isHost ? firstToken : secondToken;
   const guestToken = firstMatch.isHost ? secondToken : firstToken;
+  const hostId = firstMatch.isHost ? first.id : second.id;
+  const guestId = firstMatch.isHost ? second.id : first.id;
 
-  return { firstMatch, secondMatch, hostToken, guestToken };
+  return { firstMatch, secondMatch, hostToken, guestToken, hostId, guestId };
 }
 
 test("matched players receive the host's arena details", async () => {
@@ -51,12 +77,121 @@ test("matched players receive the host's arena details", async () => {
   const response = await setRoomCode(createRoomCodeRequest(hostToken, firstMatch.id, "ABC12"));
   expect(response.status).toBe(200);
 
-  const guestResponse = await (await GET(createLobbyRequest(guestToken, "GET"))).json();
-  expect(guestResponse.entry.match.roomCode).toBe("ABC12");
+  const guestMatch = await getLobbyMatch(guestToken);
+  expect(guestMatch.roomCode).toBe("ABC12");
+});
+
+test("players receive the current game state", async () => {
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
+  const matchId = firstMatch.id;
+
+  await startFirstGame(hostId, matchId);
+  await proposeGameStage(hostId, matchId, 1, "Battlefield");
+  await pickGameCharacter(hostId, matchId, 1, "Mario");
+
+  const guestPicking = await getLobbyMatch(guestToken);
+  expect(guestPicking.game).toMatchObject({
+    number: 1,
+    phase: "character",
+    yourTurn: true,
+    opponentCharacter: null,
+    stageProposal: { stage: "Battlefield", yours: false },
+  });
+  expectTimeRemaining(guestPicking.game.timeRemainingSeconds, CHARACTER_TIMEOUT_MS);
+
+  await pickGameCharacter(guestId, matchId, 1, "Fox");
+
+  const hostStage = await getLobbyMatch(hostToken);
+  const guestStage = await getLobbyMatch(guestToken);
+  expect(hostStage.game).toMatchObject({
+    phase: "striking",
+    yourCharacter: "Mario",
+    opponentCharacter: "Fox",
+    strikeCount: expect.any(Number),
+  });
+  expectTimeRemaining(hostStage.game.timeRemainingSeconds, STRIKE_TIMEOUT_MS);
+  expect(hostStage.game.yourTurn).toEqual(expect.any(Boolean));
+  expect(guestStage.game.yourTurn).toBe(!hostStage.game.yourTurn);
+});
+
+test("players see reported and disputed results", async () => {
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
+  const matchId = firstMatch.id;
+
+  await startFirstGame(hostId, matchId);
+  await pickGameCharacter(hostId, matchId, 1, "Mario");
+  await pickGameCharacter(guestId, matchId, 1, "Fox");
+  await proposeGameStage(hostId, matchId, 1, "Battlefield");
+  await acceptProposedStage(guestId, matchId, 1);
+  await reportGameResult(hostId, matchId, 1, true);
+
+  const guestMatch = await getLobbyMatch(guestToken);
+  expect(guestMatch.game).toMatchObject({
+    number: 1,
+    phase: "confirm-result",
+    yourTurn: true,
+    opponentReportedYouWon: false,
+  });
+  expectTimeRemaining(guestMatch.game.timeRemainingSeconds, REPORT_TIMEOUT_MS);
+
+  await reportGameResult(guestId, matchId, 1, true);
+
+  const disputedMatch = await getLobbyMatch(hostToken);
+  expect(disputedMatch.game.number).toBe(2);
+  expect(disputedMatch.disputedGames).toEqual([
+    { number: 1, underReview: false, yourConfirmed: false, opponentConfirmed: false },
+  ]);
+
+  await escalateGameDispute(hostId, matchId, 1);
+  const reviewedMatch = await getLobbyMatch(hostToken);
+  expect(reviewedMatch.disputedGames[0].underReview).toBe(true);
+
+  await requestDisputeResolution(hostId, matchId, 1, hostId);
+  await requestDisputeResolution(guestId, matchId, 1, hostId);
+
+  const resolvedMatch = await getLobbyMatch(hostToken);
+  expect(resolvedMatch.disputedGames).toEqual([]);
+  expect(resolvedMatch.score).toEqual({ yours: 1, opponent: 0 });
+});
+
+test("players can see a dispute in the final game", async () => {
+  const { firstMatch, hostToken, hostId, guestId } = await createMatch();
+  const matchId = firstMatch.id;
+  // The first four games end 2-2. In games 2-5, the previous winner picks first.
+  const winners = [hostId, hostId, guestId, guestId];
+
+  await startFirstGame(hostId, matchId);
+
+  for (const [index, winner] of winners.entries()) {
+    const gameNumber = index + 1;
+    const firstPicker = index === 0 ? hostId : winners[index - 1];
+    const secondPicker = firstPicker === hostId ? guestId : hostId;
+
+    await pickGameCharacter(firstPicker, matchId, gameNumber, "Mario");
+    await pickGameCharacter(secondPicker, matchId, gameNumber, "Fox");
+    await proposeGameStage(hostId, matchId, gameNumber, "Battlefield");
+    await acceptProposedStage(guestId, matchId, gameNumber);
+    await reportGameResult(hostId, matchId, gameNumber, winner === hostId);
+    await reportGameResult(guestId, matchId, gameNumber, winner === guestId);
+  }
+
+  await pickGameCharacter(guestId, matchId, 5, "Fox");
+  await pickGameCharacter(hostId, matchId, 5, "Mario");
+  await proposeGameStage(hostId, matchId, 5, "Battlefield");
+  await acceptProposedStage(guestId, matchId, 5);
+  await reportGameResult(hostId, matchId, 5, true);
+  await reportGameResult(guestId, matchId, 5, true);
+
+  const disputedMatch = await getLobbyMatch(hostToken);
+  expect(disputedMatch.game).toMatchObject({ number: 5, phase: "disputed" });
+
+  await escalateGameDispute(hostId, matchId, 5);
+  const reviewedMatch = await getLobbyMatch(hostToken);
+  expect(reviewedMatch.game).toMatchObject({ number: 5, phase: "under-review" });
 });
 
 test("rejects invalid room code requests", async () => {
-  const { firstMatch, hostToken, guestToken } = await createMatch();
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
   const invalidRequest = new Request("http://localhost/api/v1/lobby/match-room-code", {
     method: "POST",
     headers: { Authorization: `Bearer ${hostToken}` },
@@ -68,6 +203,7 @@ test("rejects invalid room code requests", async () => {
 
   const guestResponse = await setRoomCode(createRoomCodeRequest(guestToken, firstMatch.id, "ABC12"));
   expect(guestResponse.status).toBe(400);
+  expect(await guestResponse.json()).toEqual({ error: "Only the assigned host can set the room code" });
 
   const oldMatch = await setRoomCode(createRoomCodeRequest(hostToken, "old-match", "ABC12"));
   expect(oldMatch.status).toBe(404);
@@ -75,10 +211,50 @@ test("rejects invalid room code requests", async () => {
   const invalidCode = await setRoomCode(createRoomCodeRequest(hostToken, firstMatch.id, "invalid"));
   expect(invalidCode.status).toBe(400);
 
-  await prisma.ratingMatch.update({ where: { id: firstMatch.id }, data: { status: MatchStatus.DISPUTED } });
-  const disputedMatch = await setRoomCode(createRoomCodeRequest(hostToken, firstMatch.id, "XYZ89"));
-  expect(disputedMatch.status).toBe(404);
+  await requestMutualCancel(hostId, firstMatch.id);
+  await requestMutualCancel(guestId, firstMatch.id);
 
-  const match = await prisma.ratingMatch.findUniqueOrThrow({ where: { id: firstMatch.id } });
-  expect(match.roomCode).toBeNull();
+  const finishedMatch = await setRoomCode(createRoomCodeRequest(hostToken, firstMatch.id, "XYZ89"));
+  expect(finishedMatch.status).toBe(404);
+  expect((await getLobbyMatch(guestToken)).roomCode).toBeNull();
+});
+
+test("players can request a rematch and leave a finished match", async () => {
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
+  const createActionRequest = (token: string, matchId: string, action: string) =>
+    new Request("http://localhost/api/v1/lobby/finished-match-action", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ matchId, action }),
+    });
+
+  expect((await updateMatch(createActionRequest(hostToken, firstMatch.id, "leave"))).status).toBe(404);
+  expect((await setRoomCode(createRoomCodeRequest(hostToken, firstMatch.id, "ABC12"))).status).toBe(200);
+  await requestMutualCancel(hostId, firstMatch.id);
+  await requestMutualCancel(guestId, firstMatch.id);
+
+  expect((await updateMatch(createActionRequest(hostToken, firstMatch.id, "rematch"))).status).toBe(200);
+
+  const guestMatch = await getLobbyMatch(guestToken);
+  expect(guestMatch.id).toBe(firstMatch.id);
+  expect(guestMatch.opponentUnavailable).toBe(false);
+  expect(guestMatch.player1RematchRequestedAt ?? guestMatch.player2RematchRequestedAt).toBeTruthy();
+
+  expect((await updateMatch(createActionRequest(guestToken, firstMatch.id, "rematch"))).status).toBe(200);
+
+  const rematch = await getLobbyMatch(hostToken);
+  expect(rematch.id).not.toBe(firstMatch.id);
+  expect(rematch.isHost).toBe(true);
+  expect(rematch.roomCode).toBe("ABC12");
+  expect((await getLobbyMatch(guestToken)).roomCode).toBe("ABC12");
+
+  await requestMutualCancel(hostId, rematch.id);
+  await requestMutualCancel(guestId, rematch.id);
+
+  const response = await updateMatch(createActionRequest(hostToken, rematch.id, "leave"));
+
+  expect(response.status).toBe(200);
+  const finishedMatch = await getLobbyMatch(guestToken);
+  const leftAt = finishedMatch.player1Id === hostId ? finishedMatch.player1LeftAt : finishedMatch.player2LeftAt;
+  expect(leftAt).not.toBeNull();
 });

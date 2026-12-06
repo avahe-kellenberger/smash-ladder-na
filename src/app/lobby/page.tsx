@@ -38,6 +38,7 @@ import {
   hasOpponentEngaged,
 } from "@/lib/matches";
 import { shouldPollLobby } from "@/lib/lobby-poll";
+import { getMatchActionSummary, isDisputedGame, type MatchActionSummary } from "@/lib/match-action-summary";
 import { resolveQuickMessages } from "@/lib/quick-messages";
 import { currentStreak, getHeadToHead, getPlayerMatchHistory, getTopCharacters } from "@/lib/players";
 import {
@@ -1122,7 +1123,7 @@ async function PairedView({
 
   // Re-derived on every poll, like the rest of the match state below, so the
   // top-of-card banner always reflects the current turn/deadline.
-  const matchAction = matchActionSummary(userId, match, games);
+  const matchAction = getMatchActionSummary(userId, match, games);
 
   return (
     <div className="mt-4 flex flex-col gap-4">
@@ -1424,132 +1425,10 @@ function MatchFooterActions({
   );
 }
 
-function isDisputedGame(game: {
-  winnerId: string | null;
-  reportedWinnerId: string | null;
-  secondReportWinnerId: string | null;
-}) {
-  return !game.winnerId && !!game.secondReportWinnerId && game.secondReportWinnerId !== game.reportedWinnerId;
-}
-
 // Number of game pips in the scoreboard row — the set is always best-of-5.
 const SET_GAME_COUNT = 5;
 
 type MatchGameRow = Awaited<ReturnType<typeof getMatchGames>>[number];
-
-// Discriminated summary of the single most important next step in a live
-// set, derived from the same state the action sections below render (so the
-// banner restates the situation instead of drifting from what those sections
-// actually offer). Kept as data so the banner renderer owns all the copy.
-type MatchActionSummary =
-  | { kind: "start-game"; gameNumber: number }
-  | {
-      kind: "pick-character";
-      gameNumber: number;
-      mine: boolean;
-      deadlineIso: string | null;
-    }
-  | {
-      kind: "stage";
-      gameNumber: number;
-      phase: "striking" | "picking";
-      mine: boolean;
-      strikeCount: number;
-      deadlineIso: string;
-    }
-  | {
-      kind: "report-game";
-      gameNumber: number;
-      mine: boolean;
-      deadlineIso: string | null;
-    }
-  | { kind: "contest"; gameNumber: number; escalated: boolean }
-  | { kind: "match-disputed" }
-  | { kind: "waiting" };
-
-function matchActionSummary(userId: string, match: Match, games: MatchGameRow[]): MatchActionSummary {
-  // A match-level dispute (an escalated game, or a legacy row) has no
-  // playable next step — everyone is waiting on a mod.
-  if (match.status === "DISPUTED") return { kind: "match-disputed" };
-
-  // The playable game in flight — a disputed/contested game is skipped here
-  // (it doesn't block the rest of the set), mirroring GameSection.
-  const current = games.find((g) => !g.winnerId && !isDisputedGame(g));
-
-  if (!current) {
-    const lastGame = games[games.length - 1];
-    if (games.length > 0 && lastGame && isDisputedGame(lastGame)) {
-      return {
-        kind: "contest",
-        gameNumber: lastGame.gameNumber,
-        escalated: !!lastGame.disputeRequestedAt,
-      };
-    }
-    return { kind: "start-game", gameNumber: games.length + 1 };
-  }
-
-  const gameNumber = current.gameNumber;
-
-  if (!bothCharactersLocked(current, match.mode)) {
-    const pick = characterPickState(current, userId);
-    if (pick.yourCharacter) {
-      // Locked in yourself — the pick clock now belongs to the opponent. On
-      // game 1 that's the same shared window you both started on; on games
-      // 2+ it restarted when you locked in (see pickGameCharacter).
-      return {
-        kind: "pick-character",
-        gameNumber,
-        mine: false,
-        deadlineIso: current.characterPickDeadline.toISOString(),
-      };
-    }
-    if (pick.canPickNow) {
-      return {
-        kind: "pick-character",
-        gameNumber,
-        mine: true,
-        deadlineIso: current.characterPickDeadline.toISOString(),
-      };
-    }
-    // Games 2+: the previous game's winner (actor A) must lock in before you
-    // can pick. This pre-lock window isn't a per-player clock — nothing
-    // auto-resolves while neither side has locked in — so no countdown.
-    return {
-      kind: "pick-character",
-      gameNumber,
-      mine: false,
-      deadlineIso: null,
-    };
-  }
-
-  const turn = gameTurnState(current);
-
-  if (turn.phase === "done") {
-    // The report clock only starts once someone has actually reported (see
-    // ReportGameSection) — anchored on reportedAt, not on when the stage was
-    // picked.
-    const mine = current.reportedById !== userId;
-    const deadlineIso = current.reportedAt
-      ? new Date(current.reportedAt.getTime() + REPORT_TIMEOUT_MS).toISOString()
-      : null;
-    return { kind: "report-game", gameNumber, mine, deadlineIso };
-  }
-
-  const struckSoFar = current.struckStages.length;
-  return {
-    kind: "stage",
-    gameNumber,
-    phase: turn.phase,
-    mine: turn.actorId === userId,
-    strikeCount:
-      turn.phase === "striking"
-        ? struckSoFar < current.actorAStrikes
-          ? current.actorAStrikes - struckSoFar
-          : current.actorAStrikes + current.actorBStrikes - struckSoFar
-        : 1,
-    deadlineIso: new Date(current.turnStartedAt.getTime() + STRIKE_TIMEOUT_MS).toISOString(),
-  };
-}
 
 // The live-set scoreboard: each side's identity and rating sits on its own
 // edge, with the set score and one pip per game (best-of-5) centered between

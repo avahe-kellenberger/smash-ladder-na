@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveApiUser } from "@/lib/api-tokens";
 import { effectiveArenaPassword } from "@/lib/arena";
-import { getRoomHostId } from "@/lib/matches";
+import { getRoomHostId, getUnresolvedMatchForUser } from "@/lib/matches";
 import {
   getActiveLobbyEntry,
   joinLobbyAndTryPair,
@@ -9,7 +9,12 @@ import {
   touchWaitingLobbyEntry,
   ROOM_CODE_PATTERN,
 } from "@/lib/lobby";
-import { MatchMode } from "@/generated/prisma/enums";
+import { MatchMode, MatchStatus } from "@/generated/prisma/enums";
+import type { MatchGame, RatingMatch } from "@/generated/prisma/client";
+import { prisma } from "@/lib/db";
+import { getMatchActionSummary, isDisputedGame, type MatchActionSummary } from "@/lib/match-action-summary";
+import { characterPickState, tallySetWins } from "@/lib/match-games";
+import { characterPickLabel } from "@/lib/characters";
 
 export async function GET(request: Request) {
   const userId = await resolveApiUser(request);
@@ -20,23 +25,140 @@ export async function GET(request: Request) {
   // as the web UI's poller, so renew the spot the same way (see
   // LOBBY_ENTRY_TTL_MS) — otherwise a waiting API client lapses mid-wait.
   if (entry?.status === "WAITING") await touchWaitingLobbyEntry(userId);
+
   if (entry?.status === "PAIRED" && entry.match) {
     const hostId = getRoomHostId(entry.match);
     const host = hostId === entry.match.player1Id ? entry.match.player1 : entry.match.player2;
+    const match = entry.match;
+
+    const games = await prisma.matchGame.findMany({
+      where: { matchId: match.id },
+      orderBy: { gameNumber: "asc" },
+    });
+
+    const opponentId = match.player1Id === userId ? match.player2Id : match.player1Id;
+
+    const finished = match.status === MatchStatus.CONFIRMED ||
+      match.status === MatchStatus.CANCELLED ||
+      match.status === MatchStatus.EXPIRED;
+
+    const opponentUnavailable = finished && !match.player1LeftAt && !match.player2LeftAt
+      ? !!(await getUnresolvedMatchForUser(opponentId))
+      : false;
+
+    const disputedGames = games.filter(isDisputedGame).map((game) => {
+      const isReporter = game.reportedById === userId;
+      return {
+        number: game.gameNumber,
+        underReview: game.disputeRequestedAt !== null,
+        yourConfirmed: !!(isReporter ? game.reporterConfirmedAt : game.secondReporterConfirmedAt),
+        opponentConfirmed: !!(isReporter ? game.secondReporterConfirmedAt : game.reporterConfirmedAt),
+      };
+    });
+
+    const wins = tallySetWins(games);
 
     return NextResponse.json({
       entry: {
         ...entry,
         match: {
-          ...entry.match,
+          ...match,
           isHost: hostId === userId,
           arenaPassword: effectiveArenaPassword(host),
+          opponentUnavailable,
+          game: getPlayerGameDetails(userId, match, games),
+          score: { yours: wins[userId] ?? 0, opponent: wins[opponentId] ?? 0 },
+          disputedGames,
         },
       },
     });
   }
 
   return NextResponse.json({ entry });
+}
+
+function getPlayerGameDetails(
+  userId: string,
+  match: Pick<RatingMatch, "mode" | "status">,
+  games: MatchGame[],
+) {
+  const action = getMatchActionSummary(userId, match, games);
+  if (action.kind === "start-game" || action.kind === "match-disputed" || action.kind === "waiting") return null;
+
+  const game = games.find((game) => game.gameNumber === action.gameNumber);
+  if (!game) return null;
+
+  const status = getPlayerGameStatus(action, game);
+  if (!status) return null;
+
+  const characters = characterPickState(game, userId);
+
+  const stageProposal = game.proposedStage && game.proposedById
+    ? { stage: game.proposedStage, yours: game.proposedById === userId }
+    : null;
+
+  const opponentReportedYouWon = game.reportedById && game.reportedById !== userId
+    ? game.reportedWinnerId === userId
+    : null;
+
+  const yourCharacter = characters.yourCharacter
+    ? characterPickLabel(characters.yourCharacter, characters.yourMoveset)
+    : null;
+
+  const opponentCharacter = characters.opponentCharacter
+    ? characterPickLabel(characters.opponentCharacter, characters.opponentMoveset)
+    : null;
+
+  return {
+    ...status,
+    stage: game.finalStage,
+    stageProposal,
+    opponentReportedYouWon,
+    yourCharacter,
+    opponentCharacter,
+  };
+}
+
+function getPlayerGameStatus(action: MatchActionSummary, game: MatchGame) {
+  switch (action.kind) {
+    case "pick-character":
+      return {
+        number: action.gameNumber,
+        phase: "character",
+        yourTurn: action.mine,
+        timeRemainingSeconds: getTimeRemainingSeconds(action.deadlineIso),
+      };
+    case "stage":
+      return {
+        number: action.gameNumber,
+        phase: action.phase,
+        strikeCount: action.phase === "striking" ? action.strikeCount : null,
+        yourTurn: action.mine,
+        timeRemainingSeconds: getTimeRemainingSeconds(action.deadlineIso),
+      };
+    case "report-game": {
+      const phase = action.mine && game.reportedById ? "confirm-result" : "done";
+      return {
+        number: action.gameNumber,
+        phase,
+        yourTurn: action.mine,
+        timeRemainingSeconds: getTimeRemainingSeconds(action.deadlineIso),
+      };
+    }
+    case "contest":
+      return {
+        number: action.gameNumber,
+        phase: action.escalated ? "under-review" : "disputed",
+        yourTurn: false,
+      };
+    default:
+      return null;
+  }
+}
+
+function getTimeRemainingSeconds(deadlineIso: string | null) {
+  if (!deadlineIso) return null;
+  return Math.max(0, Math.ceil((Date.parse(deadlineIso) - Date.now()) / 1000));
 }
 
 // Joins the queue, or hands back the existing entry if already queued/paired
