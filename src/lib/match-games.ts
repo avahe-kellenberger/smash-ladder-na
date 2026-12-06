@@ -448,7 +448,9 @@ export async function startFirstGame(userId: string, matchId: string) {
   const actorAId = Math.random() < 0.5 ? match.player1Id : match.player2Id;
   const actorBId = actorAId === match.player1Id ? match.player2Id : match.player1Id;
 
-  await prisma.matchGame.create({
+  // Either player can start at the same time, so let the unique game key settle the race.
+  await prisma.matchGame.createMany({
+    skipDuplicates: true,
     data: {
       matchId,
       gameNumber: 1,
@@ -1049,7 +1051,12 @@ export async function declineProposedStage(userId: string, matchId: string, game
   });
 }
 
-export async function acceptProposedStage(userId: string, matchId: string, gameNumber: number) {
+export async function acceptProposedStage(
+  userId: string,
+  matchId: string,
+  gameNumber: number,
+  expectedStage?: string,
+) {
   const game = await requireGame(matchId, gameNumber);
   if (game.finalStage)
     throw new LocalizedError({
@@ -1066,6 +1073,12 @@ export async function acceptProposedStage(userId: string, matchId: string, gameN
       en: "You can't accept your own proposal",
       es: "No puedes aceptar tu propia propuesta",
     });
+  if (expectedStage !== undefined && game.proposedStage !== expectedStage) {
+    throw new LocalizedError({
+      en: "The stage proposal changed. Review it before accepting.",
+      es: "La propuesta de escenario cambió. Revísala antes de aceptarla.",
+    });
+  }
   // The other side may have struck the proposed stage in the race between
   // proposing and accepting — re-check rather than trusting the stale value.
   if (!game.stagesRemaining.includes(game.proposedStage!)) {
@@ -1076,10 +1089,22 @@ export async function acceptProposedStage(userId: string, matchId: string, gameN
   }
 
   // turnStartedAt anchors the report clock, same as a normal pick.
-  await prisma.matchGame.updateMany({
-    where: { id: game.id, finalStage: null, proposedById: game.proposedById },
+  const accepted = await prisma.matchGame.updateMany({
+    where: {
+      id: game.id,
+      finalStage: null,
+      proposedById: game.proposedById,
+      proposedStage: game.proposedStage,
+      stagesRemaining: { has: game.proposedStage! },
+    },
     data: { finalStage: game.proposedStage, proposedStage: null, proposedById: null, turnStartedAt: new Date() },
   });
+  if (accepted.count === 0) {
+    throw new LocalizedError({
+      en: "The stage proposal changed. Review it before accepting.",
+      es: "La propuesta de escenario cambió. Revísala antes de aceptarla.",
+    });
+  }
 }
 
 type ReportOutcome =

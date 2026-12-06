@@ -74,6 +74,7 @@ const STALE_GAME_ERRORS = new Set([
   "No pending proposal of yours to withdraw",
   "No pending proposal to decline",
   "No pending proposal to accept",
+  "The stage proposal changed. Review it before accepting.",
   "That stage isn't available anymore — ask for a new proposal",
 ]);
 
@@ -228,10 +229,10 @@ export async function declineStageProposal(matchId: string, gameNumber: number) 
   revalidatePath("/lobby");
 }
 
-export async function acceptStageProposal(matchId: string, gameNumber: number) {
+export async function acceptStageProposal(matchId: string, gameNumber: number, expectedStage: string) {
   const userId = await requireUserId();
   await requireNotBanned(userId);
-  await ignoringStaleGameRaces(() => acceptProposedStage(userId, matchId, gameNumber));
+  await ignoringStaleGameRaces(() => acceptProposedStage(userId, matchId, gameNumber, expectedStage));
   revalidatePath("/lobby");
 }
 

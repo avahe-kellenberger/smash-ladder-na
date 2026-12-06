@@ -13,7 +13,8 @@ import { MatchMode, MatchStatus } from "@/generated/prisma/enums";
 import type { MatchGame, RatingMatch } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import { getMatchActionSummary, isDisputedGame, type MatchActionSummary } from "@/lib/match-action-summary";
-import { characterPickState, tallySetWins } from "@/lib/match-games";
+import { characterPickState, lastPlayedStage, lastSameBans, tallySetWins } from "@/lib/match-games";
+import { COUNTERPICK_STAGES, GAME_ONE_STAGES } from "@/lib/stages";
 import { characterPickLabel } from "@/lib/characters";
 
 export async function GET(request: Request) {
@@ -83,7 +84,10 @@ function getPlayerGameDetails(
   games: MatchGame[],
 ) {
   const action = getMatchActionSummary(userId, match, games);
-  if (action.kind === "start-game" || action.kind === "match-disputed" || action.kind === "waiting") return null;
+  if (action.kind === "start-game") {
+    return action.gameNumber === 1 ? { number: 1, phase: "start", yourTurn: true } : null;
+  }
+  if (action.kind === "match-disputed" || action.kind === "waiting") return null;
 
   const game = games.find((game) => game.gameNumber === action.gameNumber);
   if (!game) return null;
@@ -109,8 +113,37 @@ function getPlayerGameDetails(
     ? characterPickLabel(characters.opponentCharacter, characters.opponentMoveset)
     : null;
 
+  const stagePool = game.gameNumber === 1 ? GAME_ONE_STAGES : COUNTERPICK_STAGES;
+  let canUndoStrike = false;
+  let canSameBans = false;
+  let canRunItBack = false;
+
+  if (action.kind === "stage" && action.phase === "striking") {
+    const lastStrikeIndex = game.struckStages.length - 1;
+    if (lastStrikeIndex >= 0) {
+      const lastStriker = lastStrikeIndex < game.actorAStrikes ? game.actorAId : game.actorBId;
+      canUndoStrike = lastStriker === userId;
+    }
+
+    if (action.mine && game.actorAId === userId && game.actorAStrikes === 3 && game.struckStages.length === 0) {
+      const sameBans = lastSameBans(games, userId);
+      canSameBans = sameBans !== null && sameBans.stages.every((stage) => game.stagesRemaining.includes(stage));
+    }
+  }
+
+  if (action.kind === "stage" && action.phase === "picking" && action.mine) {
+    const previousStage = lastPlayedStage(games, game.gameNumber);
+    canRunItBack = previousStage !== null && game.stagesRemaining.includes(previousStage);
+  }
+
   return {
     ...status,
+    stagePool,
+    stagesRemaining: game.stagesRemaining,
+    struckStages: game.struckStages,
+    canUndoStrike,
+    canSameBans,
+    canRunItBack,
     stage: game.finalStage,
     stageProposal,
     opponentReportedYouWon,

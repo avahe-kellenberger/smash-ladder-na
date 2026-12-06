@@ -2394,11 +2394,13 @@ function StageProposalSection({
           </form>
         ) : (
           <>
-            <form action={acceptStageProposal.bind(null, matchId, game.gameNumber)}>
-              <Button type="submit" className="h-10 px-5 text-base font-semibold">
-                {tr(lang, { en: "Accept", es: "Aceptar" })}
-              </Button>
-            </form>
+            {game.proposedStage && (
+              <form action={acceptStageProposal.bind(null, matchId, game.gameNumber, game.proposedStage)}>
+                <Button type="submit" className="h-10 px-5 text-base font-semibold">
+                  {tr(lang, { en: "Accept", es: "Aceptar" })}
+                </Button>
+              </form>
+            )}
             <form action={declineStageProposal.bind(null, matchId, game.gameNumber)}>
               <Button type="submit" size="sm" variant="outline">
                 {tr(lang, { en: "Decline", es: "Rechazar" })}

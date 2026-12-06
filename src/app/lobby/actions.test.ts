@@ -20,6 +20,10 @@ vi.mock("@/lib/account", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/account")>()),
   requireNotBanned: vi.fn(),
 }));
+vi.mock("@/lib/match-games", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/match-games")>()),
+  acceptProposedStage: vi.fn(),
+}));
 vi.mock("@/lib/rate-limit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
   enforceRateLimit: vi.fn(),
@@ -34,9 +38,10 @@ vi.mock("@/lib/i18n", async (importOriginal) => ({
 import { auth } from "@/auth";
 import { revalidatePath } from "next/cache";
 import { joinLobbyAndTryPair } from "@/lib/lobby";
+import { acceptProposedStage } from "@/lib/match-games";
 import { GENERIC_ERROR } from "@/lib/localized-error";
 import { tr } from "@/lib/lang";
-import { joinLobby } from "./actions";
+import { acceptStageProposal, joinLobby } from "./actions";
 
 function joinForm() {
   const formData = new FormData();
@@ -71,6 +76,24 @@ describe("joinLobby", () => {
     const state = await joinLobby({ error: null }, joinForm());
 
     expect(state).toEqual({ error: null });
+    expect(revalidatePath).toHaveBeenCalledWith("/lobby");
+  });
+});
+
+describe("acceptStageProposal", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(auth).mockResolvedValue({ user: { id: "user-1" } } as never);
+  });
+
+  it("passes the displayed stage and refreshes when the proposal has changed", async () => {
+    vi.mocked(acceptProposedStage).mockRejectedValue(
+      new Error("The stage proposal changed. Review it before accepting."),
+    );
+
+    await acceptStageProposal("match-1", 1, "Battlefield");
+
+    expect(acceptProposedStage).toHaveBeenCalledWith("user-1", "match-1", 1, "Battlefield");
     expect(revalidatePath).toHaveBeenCalledWith("/lobby");
   });
 });

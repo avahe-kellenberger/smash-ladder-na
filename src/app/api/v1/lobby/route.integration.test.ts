@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
+import { prisma } from "@/lib/db";
+import { COUNTERPICK_STAGES } from "@/lib/stages";
 import { GET, POST } from "./route";
+import { POST as handleGameAction } from "./game-action/route";
 import { POST as updateMatch } from "./finished-match-action/route";
 import { POST as setRoomCode } from "./match-room-code/route";
 import { generateApiToken } from "@/lib/api-tokens";
@@ -257,4 +260,172 @@ test("players can request a rematch and leave a finished match", async () => {
   const finishedMatch = await getLobbyMatch(guestToken);
   const leftAt = finishedMatch.player1Id === hostId ? finishedMatch.player1LeftAt : finishedMatch.player2LeftAt;
   expect(leftAt).not.toBeNull();
+});
+
+
+function postGameAction(token: string, matchId: string, action: string, details: object = {}) {
+  const request = new Request("http://localhost/api/v1/lobby/game-action", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ matchId, action, ...details }),
+  });
+  return handleGameAction(request);
+}
+
+test("console players can start a game and choose characters", async () => {
+  const { firstMatch, hostToken, guestToken } = await createMatch();
+  const matchId = firstMatch.id;
+
+  for (const token of [hostToken, guestToken]) {
+    const match = await getLobbyMatch(token);
+    expect(match.game).toMatchObject({ phase: "start", yourTurn: true });
+  }
+
+  const [hostStartResponse, guestStartResponse] = await Promise.all([
+    postGameAction(hostToken, matchId, "start"),
+    postGameAction(guestToken, matchId, "start"),
+  ]);
+
+  expect(hostStartResponse.status).toBe(200);
+  expect(guestStartResponse.status).toBe(200);
+  expect(await prisma.matchGame.count({ where: { matchId, gameNumber: 1 } })).toBe(1);
+
+  const hostPickResponse = await postGameAction(hostToken, matchId, "character", {
+    gameNumber: 1,
+    character: "Mario",
+  });
+  expect(hostPickResponse.status).toBe(200);
+
+  const guestBeforePick = await getLobbyMatch(guestToken);
+  expect(guestBeforePick.game.opponentCharacter).toBeNull();
+
+  const guestPickResponse = await postGameAction(guestToken, matchId, "character", {
+    gameNumber: 1,
+    character: "Fox",
+  });
+  expect(guestPickResponse.status).toBe(200);
+
+  const guestAfterPick = await getLobbyMatch(guestToken);
+  expect(guestAfterPick.game).toMatchObject({
+    phase: "striking",
+    yourCharacter: "Fox",
+    opponentCharacter: "Mario",
+  });
+});
+
+test("console stage actions expose strikes and reject stale proposal acceptance", async () => {
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
+  const matchId = firstMatch.id;
+
+  await startFirstGame(hostId, matchId);
+  await pickGameCharacter(hostId, matchId, 1, "Mario");
+  await pickGameCharacter(guestId, matchId, 1, "Fox");
+
+  const hostMatch = await getLobbyMatch(hostToken);
+  const game = hostMatch.game;
+  const striker = game.yourTurn ? hostToken : guestToken;
+  const opponent = game.yourTurn ? guestToken : hostToken;
+  const [struckStage, proposedStage] = game.stagePool;
+  expect(game.stagesRemaining).toEqual(game.stagePool);
+
+  const strikeResponse = await postGameAction(striker, matchId, "strike", {
+    gameNumber: 1,
+    stage: struckStage,
+  });
+  expect(strikeResponse.status).toBe(200);
+
+  const strikerMatch = await getLobbyMatch(striker);
+  expect(strikerMatch.game).toMatchObject({
+    struckStages: [struckStage],
+    canUndoStrike: true,
+  });
+
+  const proposalResponse = await postGameAction(striker, matchId, "propose", {
+    gameNumber: 1,
+    stage: proposedStage,
+  });
+  expect(proposalResponse.status).toBe(200);
+
+  const opponentMatch = await getLobbyMatch(opponent);
+  expect(opponentMatch.game.stageProposal).toEqual({ stage: proposedStage, yours: false });
+
+  const staleResponse = await postGameAction(opponent, matchId, "accept-proposal", {
+    gameNumber: 1,
+    expectedStage: struckStage,
+  });
+  expect(staleResponse.status).toBe(400);
+
+  const acceptResponse = await postGameAction(opponent, matchId, "accept-proposal", {
+    gameNumber: 1,
+    expectedStage: proposedStage,
+  });
+  expect(acceptResponse.status).toBe(200);
+
+  const finalMatch = await getLobbyMatch(striker);
+  expect(finalMatch.game.stage).toBe(proposedStage);
+});
+
+test("console stage shortcuts repeat previous bans and the last stage", async () => {
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
+  const matchId = firstMatch.id;
+  const stages = [...COUNTERPICK_STAGES];
+
+  await prisma.matchGame.createMany({
+    data: [
+      {
+        matchId,
+        gameNumber: 1,
+        actorAId: hostId,
+        actorBId: guestId,
+        actorAStrikes: 1,
+        actorBStrikes: 2,
+        actorACharacter: "Mario",
+        actorBCharacter: "Fox",
+        winnerId: hostId,
+        finalStage: stages[3],
+      },
+      {
+        matchId,
+        gameNumber: 2,
+        actorAId: hostId,
+        actorBId: guestId,
+        actorAStrikes: 3,
+        actorBStrikes: 0,
+        actorACharacter: "Mario",
+        actorBCharacter: "Fox",
+        winnerId: guestId,
+        finalStage: stages[3],
+        struckStages: stages.slice(0, 3),
+      },
+      {
+        matchId,
+        gameNumber: 3,
+        actorAId: hostId,
+        actorBId: guestId,
+        actorAStrikes: 3,
+        actorBStrikes: 0,
+        actorACharacter: "Mario",
+        actorBCharacter: "Fox",
+        stagesRemaining: stages,
+      },
+    ],
+  });
+
+  const hostMatch = await getLobbyMatch(hostToken);
+  expect(hostMatch.game.canSameBans).toBe(true);
+
+  const sameBansResponse = await postGameAction(hostToken, matchId, "same-bans", { gameNumber: 3 });
+  expect(sameBansResponse.status).toBe(200);
+
+  const guestMatch = await getLobbyMatch(guestToken);
+  expect(guestMatch.game).toMatchObject({
+    struckStages: stages.slice(0, 3),
+    canRunItBack: true,
+  });
+
+  const runItBackResponse = await postGameAction(guestToken, matchId, "run-it-back", { gameNumber: 3 });
+  expect(runItBackResponse.status).toBe(200);
+
+  const finalMatch = await getLobbyMatch(hostToken);
+  expect(finalMatch.game.stage).toBe(stages[3]);
 });
