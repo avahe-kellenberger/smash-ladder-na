@@ -51,7 +51,8 @@ export async function GET(request: Request) {
       ? !!(await getUnresolvedMatchForUser(opponentId))
       : false;
 
-    const matchOptions = await getMatchOptions(userId, match, games);
+    const connectionReported = match.connectionReports.length > 0;
+    const matchOptions = await getMatchOptions(userId, match, games, connectionReported);
 
     const disputedGames = games.filter(isDisputedGame).map((game) => {
       const isReporter = game.reportedById === userId;
@@ -92,7 +93,12 @@ export async function GET(request: Request) {
   return NextResponse.json({ entry });
 }
 
-async function getMatchOptions(userId: string, match: RatingMatch, games: MatchGame[]) {
+async function getMatchOptions(
+  userId: string,
+  match: RatingMatch,
+  games: MatchGame[],
+  connectionReported: boolean,
+) {
   if (match.status !== MatchStatus.PENDING_REPORT && match.status !== MatchStatus.REPORTED) return null;
 
   const opponentId = match.player1Id === userId ? match.player2Id : match.player1Id;
@@ -107,6 +113,7 @@ async function getMatchOptions(userId: string, match: RatingMatch, games: MatchG
     cancelAvailableInSeconds: Math.max(0, Math.ceil((cancelReadyAt - Date.now()) / 1000)),
     youRequestedCancel: !!(isPlayer1 ? match.player1CancelRequestedAt : match.player2CancelRequestedAt),
     opponentRequestedCancel: !!(isPlayer1 ? match.player2CancelRequestedAt : match.player1CancelRequestedAt),
+    connectionReported,
   };
 }
 

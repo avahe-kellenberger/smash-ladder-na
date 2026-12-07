@@ -351,6 +351,35 @@ function postGameAction(token: string, matchId: string, action: string, details:
   return handleGameAction(request);
 }
 
+test("console players can report a connection problem", async () => {
+  const { firstMatch, hostToken, guestToken, hostId, guestId } = await createMatch();
+  const matchId = firstMatch.id;
+
+  const before = await getLobbyMatch(hostToken);
+  expect(before.matchOptions.connectionReported).toBe(false);
+
+  const report = await postGameAction(hostToken, matchId, "report-connection");
+  expect(report.status).toBe(200);
+
+  const hostMatch = await getLobbyMatch(hostToken);
+  const guestMatch = await getLobbyMatch(guestToken);
+  expect(hostMatch.matchOptions.connectionReported).toBe(true);
+  expect(guestMatch.matchOptions.connectionReported).toBe(false);
+
+  const reports = await prisma.connectionReport.findMany({ where: { matchId } });
+  expect(reports).toHaveLength(1);
+  expect(reports[0]).toMatchObject({ reporterId: hostId, reportedUserId: guestId });
+});
+
+test("suspended console players cannot report connections", async () => {
+  const { firstMatch, hostToken, hostId } = await createMatch();
+  await prisma.user.update({ where: { id: hostId }, data: { status: "SUSPENDED" } });
+
+  const response = await postGameAction(hostToken, firstMatch.id, "report-connection");
+  expect(response.status).toBe(400);
+  expect(await prisma.connectionReport.count({ where: { matchId: firstMatch.id } })).toBe(0);
+});
+
 test("console players can cancel an unstarted match after the grace period", async () => {
   const { firstMatch, hostToken } = await createMatch();
   const matchId = firstMatch.id;

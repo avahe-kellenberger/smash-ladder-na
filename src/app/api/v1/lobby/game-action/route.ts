@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { MatchStatus } from "@/generated/prisma/enums";
-import { requireNotBanned } from "@/lib/account";
+import { requireActiveUser, requireNotBanned } from "@/lib/account";
 import { resolveApiUser } from "@/lib/api-tokens";
 import { getActiveLobbyEntry } from "@/lib/lobby";
 import { prisma } from "@/lib/db";
 import { getMatchActionSummary, isDisputedGame } from "@/lib/match-action-summary";
 import { requestDisputeResolution } from "@/lib/disputes";
 import { LocalizedError } from "@/lib/localized-error";
+import { fileConnectionReport } from "@/lib/reports";
 import { cancelMatch, requestMutualCancel, surrenderMatch } from "@/lib/matches";
 import {
   acceptProposedStage, declineProposedStage, escalateGameDispute, pickGameCharacter, pickGameStage, pickSameStage,
@@ -18,7 +19,7 @@ import {
 const requestSchema = z.discriminatedUnion("action", [
   z.object({
     matchId: z.string().min(1),
-    action: z.enum(["start", "cancel", "surrender", "mutual-cancel"]),
+    action: z.enum(["start", "cancel", "surrender", "mutual-cancel", "report-connection"]),
   }),
   z.object({
     matchId: z.string().min(1),
@@ -100,6 +101,11 @@ export async function POST(request: Request) {
 
         case "mutual-cancel":
           await requestMutualCancel(userId, match.id);
+          break;
+
+        case "report-connection":
+          await requireActiveUser(userId);
+          await fileConnectionReport(userId, match.id);
           break;
       }
       return NextResponse.json({ ok: true });
