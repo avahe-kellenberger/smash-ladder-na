@@ -10,6 +10,7 @@ import {
 import {
   getActiveLobbyEntry,
   joinLobbyAndTryPair,
+  retryPairForWaitingUser,
   cancelLobbyEntry,
   touchWaitingLobbyEntry,
   ROOM_CODE_PATTERN,
@@ -26,10 +27,8 @@ export async function GET(request: Request) {
   const userId = await resolveApiUser(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  await retryPairForWaitingUser(userId);
   const entry = await getActiveLobbyEntry(userId);
-  // A client polling this endpoint to watch for a pairing is just as present
-  // as the web UI's poller, so renew the spot the same way (see
-  // LOBBY_ENTRY_TTL_MS) — otherwise a waiting API client lapses mid-wait.
   if (entry?.status === "WAITING") await touchWaitingLobbyEntry(userId);
 
   if (entry?.status === "PAIRED" && entry.match) {

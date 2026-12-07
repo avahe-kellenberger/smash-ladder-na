@@ -87,6 +87,47 @@ async function createContestedGame() {
   return { ...match, matchId };
 }
 
+test("lobby polling retries pairing when players' rating ranges widen", async () => {
+  const notificationsDisabled = ["DM_MATCH_FOUND"];
+  const first = await createTestUser({
+    rating: 1500,
+    gamesPlayed: 50,
+    maxRatingGap: 100,
+    widenFiltersWhileWaiting: true,
+    notificationsDisabled,
+  });
+  const second = await createTestUser({
+    rating: 1680,
+    gamesPlayed: 50,
+    maxRatingGap: 100,
+    widenFiltersWhileWaiting: true,
+    notificationsDisabled,
+  });
+  const firstToken = await generateApiToken(first.id, "switch");
+  const secondToken = await generateApiToken(second.id, "switch");
+
+  const firstJoin = await POST(createLobbyRequest(firstToken, "POST"));
+  const secondJoin = await POST(createLobbyRequest(secondToken, "POST"));
+  expect(firstJoin.status).toBe(200);
+  expect(secondJoin.status).toBe(200);
+
+  const before = await GET(createLobbyRequest(firstToken, "GET"));
+  const waiting = (await before.json()).entry;
+  expect(waiting.status).toBe("WAITING");
+
+  await prisma.ratingLobbyEntry.updateMany({
+    where: { userId: { in: [first.id, second.id] }, status: "WAITING" },
+    data: { joinedAt: new Date(Date.now() - 6 * 60 * 1000) },
+  });
+
+  const after = await GET(createLobbyRequest(firstToken, "GET"));
+  const paired = (await after.json()).entry;
+  expect(paired.status).toBe("PAIRED");
+  const players = [paired.match.player1Id, paired.match.player2Id];
+  expect(players).toContain(first.id);
+  expect(players).toContain(second.id);
+});
+
 test("matched players receive the host's arena details", async () => {
   const { firstMatch, secondMatch, hostToken, guestToken } = await createMatch();
   const hostPassword = firstMatch.isHost ? "1234" : "5678";
