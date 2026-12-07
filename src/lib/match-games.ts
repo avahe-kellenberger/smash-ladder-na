@@ -1083,8 +1083,8 @@ export async function acceptProposedStage(
   // proposing and accepting — re-check rather than trusting the stale value.
   if (!game.stagesRemaining.includes(game.proposedStage!)) {
     throw new LocalizedError({
-      en: "That stage isn't available anymore — ask for a new proposal",
-      es: "Ese escenario ya no está disponible — pide una nueva propuesta",
+      en: "That stage isn't available anymore. Ask for a new proposal.",
+      es: "Ese escenario ya no está disponible. Pide una nueva propuesta.",
     });
   }
 
