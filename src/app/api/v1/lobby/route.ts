@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { resolveApiUser } from "@/lib/api-tokens";
 import { effectiveArenaPassword } from "@/lib/arena";
-import { getRoomHostId, getUnresolvedMatchForUser } from "@/lib/matches";
+import {
+  CANCEL_GRACE_PERIOD_SECONDS,
+  getRoomHostId,
+  getUnresolvedMatchForUser,
+  hasOpponentEngaged,
+} from "@/lib/matches";
 import {
   getActiveLobbyEntry,
   joinLobbyAndTryPair,
@@ -47,6 +52,8 @@ export async function GET(request: Request) {
       ? !!(await getUnresolvedMatchForUser(opponentId))
       : false;
 
+    const matchOptions = await getMatchOptions(userId, match, games);
+
     const disputedGames = games.filter(isDisputedGame).map((game) => {
       const isReporter = game.reportedById === userId;
       return {
@@ -74,6 +81,7 @@ export async function GET(request: Request) {
           isHost: hostId === userId,
           arenaPassword: effectiveArenaPassword(host),
           opponentUnavailable,
+          matchOptions,
           game: getPlayerGameDetails(userId, match, games),
           score: { yours: wins[userId] ?? 0, opponent: wins[opponentId] ?? 0 },
           disputedGames,
@@ -83,6 +91,24 @@ export async function GET(request: Request) {
   }
 
   return NextResponse.json({ entry });
+}
+
+async function getMatchOptions(userId: string, match: RatingMatch, games: MatchGame[]) {
+  if (match.status !== MatchStatus.PENDING_REPORT && match.status !== MatchStatus.REPORTED) return null;
+
+  const opponentId = match.player1Id === userId ? match.player2Id : match.player1Id;
+  const gameHasWinnerOrReport = games.some((game) => game.winnerId !== null || game.reportedById !== null);
+  const gameOne = games.find((game) => game.gameNumber === 1) ?? null;
+  const opponentEngaged = gameHasWinnerOrReport || await hasOpponentEngaged(match.id, opponentId, gameOne);
+  const isPlayer1 = match.player1Id === userId;
+  const cancelReadyAt = match.createdAt.getTime() + CANCEL_GRACE_PERIOD_SECONDS * 1000;
+
+  return {
+    exitAction: opponentEngaged ? "surrender" : "cancel",
+    cancelAvailableInSeconds: Math.max(0, Math.ceil((cancelReadyAt - Date.now()) / 1000)),
+    youRequestedCancel: !!(isPlayer1 ? match.player1CancelRequestedAt : match.player2CancelRequestedAt),
+    opponentRequestedCancel: !!(isPlayer1 ? match.player2CancelRequestedAt : match.player1CancelRequestedAt),
+  };
 }
 
 function getPlayerGameDetails(

@@ -8,7 +8,7 @@ import { POST as setRoomCode } from "./match-room-code/route";
 import { generateApiToken } from "@/lib/api-tokens";
 import { createTestUser } from "@/test/factories";
 import { requestDisputeResolution } from "@/lib/disputes";
-import { requestMutualCancel } from "@/lib/matches";
+import { CANCEL_GRACE_PERIOD_SECONDS, requestMutualCancel } from "@/lib/matches";
 import {
   CHARACTER_TIMEOUT_MS,
   REPORT_TIMEOUT_MS,
@@ -16,9 +16,11 @@ import {
   acceptProposedStage,
   escalateGameDispute,
   pickGameCharacter,
+  pickGameStage,
   proposeGameStage,
   reportGameResult,
   startFirstGame,
+  strikeGameStage,
 } from "@/lib/match-games";
 
 function createLobbyRequest(token: string, method: string) {
@@ -145,6 +147,7 @@ test("players see reported and disputed results", async () => {
   await reportGameResult(hostId, matchId, 1, true);
 
   const guestMatch = await getLobbyMatch(guestToken);
+  expect(guestMatch.matchOptions.exitAction).toBe("surrender");
   expect(guestMatch.game).toMatchObject({
     number: 1,
     phase: "confirm-result",
@@ -176,6 +179,7 @@ test("players see reported and disputed results", async () => {
   await requestDisputeResolution(guestId, matchId, 1, hostId);
 
   const resolvedMatch = await getLobbyMatch(hostToken);
+  expect(resolvedMatch.matchOptions.exitAction).toBe("surrender");
   expect(resolvedMatch.disputedGames).toEqual([]);
   expect(resolvedMatch.score).toEqual({ yours: 1, opponent: 0 });
 });
@@ -306,6 +310,85 @@ function postGameAction(token: string, matchId: string, action: string, details:
   return handleGameAction(request);
 }
 
+test("console players can cancel an unstarted match after the grace period", async () => {
+  const { firstMatch, hostToken } = await createMatch();
+  const matchId = firstMatch.id;
+
+  const beforeGrace = await getLobbyMatch(hostToken);
+  expect(beforeGrace.matchOptions.exitAction).toBe("cancel");
+  expect(beforeGrace.matchOptions.cancelAvailableInSeconds).toBeGreaterThan(0);
+
+  const earlyCancel = await postGameAction(hostToken, matchId, "cancel");
+  expect(earlyCancel.status).toBe(400);
+  expect((await earlyCancel.json()).error).toMatch(/moment to show up/i);
+
+  const pastGrace = new Date(Date.now() - (CANCEL_GRACE_PERIOD_SECONDS + 5) * 1000);
+  await prisma.ratingMatch.update({
+    where: { id: matchId },
+    data: { createdAt: pastGrace },
+  });
+
+  const ready = await getLobbyMatch(hostToken);
+  expect(ready.matchOptions.cancelAvailableInSeconds).toBe(0);
+
+  const cancel = await postGameAction(hostToken, matchId, "cancel");
+  expect(cancel.status).toBe(200);
+
+  const cancelled = await getLobbyMatch(hostToken);
+  expect(cancelled.status).toBe("CANCELLED");
+  expect(cancelled.matchOptions).toBeNull();
+});
+
+test("console players can surrender when their opponent has engaged", async () => {
+  const { firstMatch, guestToken, hostId } = await createMatch();
+  const matchId = firstMatch.id;
+
+  await startFirstGame(hostId, matchId);
+  await pickGameCharacter(hostId, matchId, 1, "Mario");
+
+  const guestMatch = await getLobbyMatch(guestToken);
+  expect(guestMatch.matchOptions.exitAction).toBe("surrender");
+
+  const staleCancel = await postGameAction(guestToken, matchId, "cancel");
+  expect(staleCancel.status).toBe(400);
+  expect((await staleCancel.json()).error).toMatch(/no longer free/i);
+
+  const stillActive = await getLobbyMatch(guestToken);
+  expect(stillActive.status).toBe("PENDING_REPORT");
+
+  const surrender = await postGameAction(guestToken, matchId, "surrender");
+  expect(surrender.status).toBe(200);
+
+  const finished = await getLobbyMatch(guestToken);
+  expect(finished.status).toBe("CONFIRMED");
+  expect(finished.reportedWinnerId).toBe(hostId);
+});
+
+test("console players can request and accept mutual cancellation", async () => {
+  const { firstMatch, hostToken, guestToken } = await createMatch();
+  const matchId = firstMatch.id;
+
+  const request = await postGameAction(hostToken, matchId, "mutual-cancel");
+  expect(request.status).toBe(200);
+
+  const hostMatch = await getLobbyMatch(hostToken);
+  const guestMatch = await getLobbyMatch(guestToken);
+  expect(hostMatch.matchOptions).toMatchObject({
+    youRequestedCancel: true,
+    opponentRequestedCancel: false,
+  });
+  expect(guestMatch.matchOptions).toMatchObject({
+    youRequestedCancel: false,
+    opponentRequestedCancel: true,
+  });
+
+  const accept = await postGameAction(guestToken, matchId, "mutual-cancel");
+  expect(accept.status).toBe(200);
+
+  const cancelled = await getLobbyMatch(hostToken);
+  expect(cancelled.status).toBe("CANCELLED");
+});
+
 test("console players can start a game and choose characters", async () => {
   const { firstMatch, hostToken, guestToken } = await createMatch();
   const matchId = firstMatch.id;
@@ -404,46 +487,25 @@ test("console stage shortcuts repeat previous bans and the last stage", async ()
   const matchId = firstMatch.id;
   const stages = [...COUNTERPICK_STAGES];
 
-  await prisma.matchGame.createMany({
-    data: [
-      {
-        matchId,
-        gameNumber: 1,
-        actorAId: hostId,
-        actorBId: guestId,
-        actorAStrikes: 1,
-        actorBStrikes: 2,
-        actorACharacter: "Mario",
-        actorBCharacter: "Fox",
-        winnerId: hostId,
-        finalStage: stages[3],
-      },
-      {
-        matchId,
-        gameNumber: 2,
-        actorAId: hostId,
-        actorBId: guestId,
-        actorAStrikes: 3,
-        actorBStrikes: 0,
-        actorACharacter: "Mario",
-        actorBCharacter: "Fox",
-        winnerId: guestId,
-        finalStage: stages[3],
-        struckStages: stages.slice(0, 3),
-      },
-      {
-        matchId,
-        gameNumber: 3,
-        actorAId: hostId,
-        actorBId: guestId,
-        actorAStrikes: 3,
-        actorBStrikes: 0,
-        actorACharacter: "Mario",
-        actorBCharacter: "Fox",
-        stagesRemaining: stages,
-      },
-    ],
-  });
+  await startFirstGame(hostId, matchId);
+  await pickGameCharacter(hostId, matchId, 1, "Mario");
+  await pickGameCharacter(guestId, matchId, 1, "Fox");
+  await proposeGameStage(hostId, matchId, 1, stages[3]);
+  await acceptProposedStage(guestId, matchId, 1);
+  await reportGameResult(hostId, matchId, 1, true);
+  await reportGameResult(guestId, matchId, 1, false);
+
+  await pickGameCharacter(hostId, matchId, 2, "Mario");
+  await pickGameCharacter(guestId, matchId, 2, "Fox");
+  for (const stage of stages.slice(0, 3)) {
+    await strikeGameStage(hostId, matchId, 2, stage);
+  }
+  await pickGameStage(guestId, matchId, 2, stages[3]);
+  await reportGameResult(hostId, matchId, 2, true);
+  await reportGameResult(guestId, matchId, 2, false);
+
+  await pickGameCharacter(hostId, matchId, 3, "Mario");
+  await pickGameCharacter(guestId, matchId, 3, "Fox");
 
   const hostMatch = await getLobbyMatch(hostToken);
   expect(hostMatch.game.canSameBans).toBe(true);

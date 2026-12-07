@@ -1,5 +1,5 @@
 import { prisma, TX_OPTIONS, withTransientRetry } from "@/lib/db";
-import { Prisma } from "@/generated/prisma/client";
+import { Prisma, type MatchGame } from "@/generated/prisma/client";
 import {
   LobbyEntryStatus,
   MatchMode,
@@ -150,10 +150,15 @@ export function getRoomHostId(match: {
 // stage, or commenting — a real incident had an opponent set the code then
 // vanish, converting what should've been a free cancel into a ~100-point
 // surrender loss the moment the other side tried to back out.
-export async function hasOpponentEngaged(matchId: string, opponentId: string): Promise<boolean> {
+export async function hasOpponentEngaged(
+  matchId: string,
+  opponentId: string,
+  gameOne?: MatchGame | null,
+): Promise<boolean> {
+  // An explicit null means the caller already checked that game 1 does not exist.
   const [comment, game] = await Promise.all([
     prisma.matchComment.findFirst({ where: { matchId, authorId: opponentId } }),
-    prisma.matchGame.findFirst({ where: { matchId, gameNumber: 1 } }),
+    gameOne === undefined ? prisma.matchGame.findFirst({ where: { matchId, gameNumber: 1 } }) : gameOne,
   ]);
   if (comment) return true;
   if (!game) return false;

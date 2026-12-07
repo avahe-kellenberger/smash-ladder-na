@@ -8,6 +8,7 @@ import { prisma } from "@/lib/db";
 import { getMatchActionSummary, isDisputedGame } from "@/lib/match-action-summary";
 import { requestDisputeResolution } from "@/lib/disputes";
 import { LocalizedError } from "@/lib/localized-error";
+import { cancelMatch, requestMutualCancel, surrenderMatch } from "@/lib/matches";
 import {
   acceptProposedStage, declineProposedStage, escalateGameDispute, pickGameCharacter, pickGameStage, pickSameStage,
   proposeGameStage, reportGameResult, startFirstGame, strikeGameStage, strikeSameBans, unstrikeLastGameStage,
@@ -15,7 +16,10 @@ import {
 } from "@/lib/match-games";
 
 const requestSchema = z.discriminatedUnion("action", [
-  z.object({ matchId: z.string().min(1), action: z.literal("start") }),
+  z.object({
+    matchId: z.string().min(1),
+    action: z.enum(["start", "cancel", "surrender", "mutual-cancel"]),
+  }),
   z.object({
     matchId: z.string().min(1),
     action: z.literal("character"),
@@ -80,8 +84,24 @@ export async function POST(request: Request) {
   try {
     await requireNotBanned(userId);
 
-    if (parsed.data.action === "start") {
-      await startFirstGame(userId, match.id);
+    if (!("gameNumber" in parsed.data)) {
+      switch (parsed.data.action) {
+        case "start":
+          await startFirstGame(userId, match.id);
+          break;
+
+        case "cancel":
+          await cancelMatch(userId, match.id);
+          break;
+
+        case "surrender":
+          await surrenderMatch(userId, match.id);
+          break;
+
+        case "mutual-cancel":
+          await requestMutualCancel(userId, match.id);
+          break;
+      }
       return NextResponse.json({ ok: true });
     }
 
