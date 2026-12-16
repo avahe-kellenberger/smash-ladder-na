@@ -30,6 +30,7 @@ describe("console linking", () => {
       headers: { Authorization: `Bearer ${status.api_token}` },
     });
     expect(await resolveApiUser(request)).toBe(user.id);
+    expect(await confirmConsoleTokenSaved(link.code, otherDeviceSecret)).toBe(false);
     expect(await confirmConsoleTokenSaved(link.code, deviceSecret)).toBe(true);
     expect(await getConsoleLinkStatus(link.code, deviceSecret)).toBeNull();
   });
@@ -40,7 +41,6 @@ describe("console linking", () => {
 
     expect(isValidPairingCode("ABC0")).toBe(false);
     expect(await getConsoleLinkStatus(link.code, otherDeviceSecret)).toBeNull();
-    expect(await confirmConsoleTokenSaved(link.code, otherDeviceSecret)).toBe(false);
 
     await prisma.consoleLink.update({ where: { code: link.code }, data: { expiresAt: new Date(0) } });
     await expect(linkConsoleToAccount(link.code, user.id)).rejects.toThrow();

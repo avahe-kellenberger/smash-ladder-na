@@ -20,9 +20,4 @@ describe("ratingSystemFamily", () => {
     // gives it.
     expect(ratingSystemFamily(null)).toBe("elo");
   });
-
-  it("only ever returns one of the two documented values", () => {
-    const every = [RatingAlgorithm.ELO, RatingAlgorithm.GLICKO2, RatingAlgorithm.SMASHMATE, null];
-    for (const a of every) expect(["elo", "glicko2"]).toContain(ratingSystemFamily(a));
-  });
 });

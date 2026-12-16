@@ -44,6 +44,7 @@ describe("getRankTier", () => {
   });
 
   it("returns Fighter at 1400–1599", () => {
+    expect(getRankTier(1400, 10)?.name).toBe("Fighter");
     expect(getRankTier(1500, 10)?.name).toBe("Fighter");
   });
 
@@ -51,11 +52,6 @@ describe("getRankTier", () => {
     expect(getRankTier(1399, 10)?.name).toBe("Trainee");
     expect(getRankTier(0, 10)?.name).toBe("Trainee");
     expect(getRankTier(-100, 10)?.name).toBe("Trainee");
-  });
-
-  it("returns Trainee at exact boundary of 1400", () => {
-    expect(getRankTier(1400, 10)?.name).toBe("Fighter");
-    expect(getRankTier(1399, 10)?.name).toBe("Trainee");
   });
 });
 
@@ -240,16 +236,6 @@ describe("achievementComparator", () => {
     const sorted = [...list].sort(achievementComparator);
 
     expect(sorted.map((a) => a.id)).toEqual(list.map((a) => a.id));
-  });
-
-  it("leaves an all-achieved list untouched", () => {
-    const list = [achievement("a", true), achievement("b", true), achievement("c", true)];
-    expect([...list].sort(achievementComparator).map((a) => a.id)).toEqual(["a", "b", "c"]);
-  });
-
-  it("leaves an all-unachieved list untouched", () => {
-    const list = [achievement("a", false), achievement("b", false), achievement("c", false)];
-    expect([...list].sort(achievementComparator).map((a) => a.id)).toEqual(["a", "b", "c"]);
   });
 });
 

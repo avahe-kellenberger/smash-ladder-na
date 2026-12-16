@@ -28,14 +28,22 @@ async function createMatch(p1: string, p2: string) {
   });
 }
 
+async function createStartedMatch() {
+  const p1 = await createTestUser();
+  const p2 = await createTestUser();
+  const match = await createMatch(p1.id, p2.id);
+
+  await startFirstGame(p1.id, match.id);
+  const game = await getCurrentGame(match.id);
+  if (!game) throw new Error("Expected the first game to start");
+
+  return { p1, p2, match, game };
+}
+
 describe("auto-forfeit for a stale character pick", () => {
   it("shares one pick window between both players on game 1", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
+
     const sharedDeadline = game.characterPickDeadline.getTime();
 
     await pickGameCharacter(game.actorAId, match.id, 1, "Mario"); // only one side locks in
@@ -76,15 +84,10 @@ describe("auto-forfeit for a stale character pick", () => {
   });
 
   it("forfeits the whole match to whoever locked in once the other side's window has elapsed", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
+
     await pickGameCharacter(game.actorAId, match.id, 1, "Mario");
-    // The first pick reset the deadline to now + CHARACTER_TIMEOUT_MS; fast-
-    // forward past the second player's own window.
+    // Expire the shared game-one deadline while only the first player has locked in.
     await prisma.matchGame.update({
       where: { id: game.id },
       data: { characterPickDeadline: new Date(Date.now() - CHARACTER_TIMEOUT_MS - 1000) },
@@ -101,7 +104,7 @@ describe("auto-forfeit for a stale character pick", () => {
     expect(updatedMatch.reportedWinnerId).toBe(game.actorAId);
 
     const opponent = await prisma.user.findUniqueOrThrow({
-      where: { id: game.actorAId === p1.id ? p2.id : p1.id },
+      where: { id: game.actorBId },
     });
     expect(opponent.noShowCount).toBe(1);
     expect(opponent.recentTimeoutCount).toBe(1);
@@ -135,12 +138,8 @@ describe("auto-forfeit for a stale character pick", () => {
   });
 
   it("does nothing when neither side has locked in yet, even past the deadline", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
+
     await prisma.matchGame.update({
       where: { id: game.id },
       data: { characterPickDeadline: new Date(Date.now() - CHARACTER_TIMEOUT_MS - 1000) },
@@ -373,12 +372,7 @@ describe("a games-2+ staging timeout", () => {
 
 describe("pickGameCharacter with a Mii moveset", () => {
   it("stores a valid moveset alongside a Mii pick", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
 
     await pickGameCharacter(game.actorAId, match.id, 1, "Mii Brawler", "1221");
 
@@ -389,12 +383,7 @@ describe("pickGameCharacter with a Mii moveset", () => {
   });
 
   it("rejects a Mii pick with a missing moveset", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
 
     await expect(pickGameCharacter(game.actorAId, match.id, 1, "Mii Gunner")).rejects.toThrow(
       "Moveset must be 4 digits, each 1-3",
@@ -402,12 +391,7 @@ describe("pickGameCharacter with a Mii moveset", () => {
   });
 
   it("rejects a Mii pick with an invalid moveset", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
 
     await expect(pickGameCharacter(game.actorAId, match.id, 1, "Mii Gunner", "9999")).rejects.toThrow(
       "Moveset must be 4 digits, each 1-3",
@@ -418,12 +402,7 @@ describe("pickGameCharacter with a Mii moveset", () => {
   });
 
   it("ignores a submitted moveset for a non-Mii pick and stores null", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
 
     await pickGameCharacter(game.actorAId, match.id, 1, "Mario", "1221");
 
@@ -436,12 +415,8 @@ describe("pickGameCharacter with a Mii moveset", () => {
 
 describe("auto-confirm for a stale game report", () => {
   it("does nothing before REPORT_TIMEOUT_MS has elapsed since the report came in", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { p1, match, game } = await createStartedMatch();
+
     await prisma.matchGame.update({
       where: { id: game.id },
       data: {
@@ -463,12 +438,8 @@ describe("auto-confirm for a stale game report", () => {
   // almost nothing, before either side even reported. Simulates exactly
   // that: stage picked long ago, report just came in.
   it("does nothing when the stage was picked long ago but the report just came in", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { p1, match, game } = await createStartedMatch();
+
     await prisma.matchGame.update({
       where: { id: game.id },
       data: {
@@ -485,12 +456,8 @@ describe("auto-confirm for a stale game report", () => {
   });
 
   it("auto-confirms a lone hanging report once REPORT_TIMEOUT_MS has elapsed, forfeiting the whole set and charging the silent side a no-show", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { p1, p2, match, game } = await createStartedMatch();
+
     await prisma.matchGame.update({
       where: { id: game.id },
       data: {
@@ -522,12 +489,8 @@ describe("auto-confirm for a stale game report", () => {
   });
 
   it("does nothing when nobody reported, even past the deadline", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
+
     await prisma.matchGame.update({
       where: { id: game.id },
       data: {
@@ -541,12 +504,8 @@ describe("auto-confirm for a stale game report", () => {
   });
 
   it("does nothing for a disputed game, even past the deadline", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { p1, p2, match, game } = await createStartedMatch();
+
     await prisma.matchGame.update({
       where: { id: game.id },
       data: {
@@ -568,23 +527,13 @@ describe("auto-confirm for a stale game report", () => {
 
 describe("character lock-in gates stage striking", () => {
   it("rejects a strike from a player who hasn't locked in a character yet", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
 
     await expect(strikeGameStage(game.actorAId, match.id, 1, GAME_ONE_STAGES[0])).rejects.toThrow(/character/i);
   });
 
   it("still rejects a strike when only the striking player has locked in (opponent hasn't)", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
+    const { match, game } = await createStartedMatch();
 
     await pickGameCharacter(game.actorAId, match.id, 1, "Mario");
 
@@ -592,16 +541,10 @@ describe("character lock-in gates stage striking", () => {
   });
 
   it("allows a strike once both players have locked in a character", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
-    const opponentId = game.actorAId === p1.id ? p2.id : p1.id;
+    const { match, game } = await createStartedMatch();
 
     await pickGameCharacter(game.actorAId, match.id, 1, "Mario");
-    await pickGameCharacter(opponentId, match.id, 1, "Luigi");
+    await pickGameCharacter(game.actorBId, match.id, 1, "Luigi");
     await strikeGameStage(game.actorAId, match.id, 1, GAME_ONE_STAGES[0]);
 
     const updated = await getCurrentGame(match.id);
@@ -609,21 +552,20 @@ describe("character lock-in gates stage striking", () => {
   });
 
   it("starts the stage-strike clock only once the second player locks in a character", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await startFirstGame(p1.id, match.id);
-    const game = await getCurrentGame(match.id);
-    if (!game) throw new Error("expected game 1 to exist");
-    const opponentId = game.actorAId === p1.id ? p2.id : p1.id;
+    const { match, game } = await createStartedMatch();
+
+    // Give the original clock a distinct value even when both picks happen in one millisecond.
+    const initial = new Date(0);
+    await prisma.matchGame.update({ where: { id: game.id }, data: { turnStartedAt: initial } });
 
     await pickGameCharacter(game.actorAId, match.id, 1, "Mario");
     const afterFirstPick = await getCurrentGame(match.id);
+    expect(afterFirstPick?.turnStartedAt).toEqual(initial);
 
-    await pickGameCharacter(opponentId, match.id, 1, "Luigi");
+    const beforeSecondPick = Date.now();
+    await pickGameCharacter(game.actorBId, match.id, 1, "Luigi");
     const afterSecondPick = await getCurrentGame(match.id);
-
-    expect(afterSecondPick!.turnStartedAt.getTime()).toBeGreaterThan(afterFirstPick!.turnStartedAt.getTime());
+    expect(afterSecondPick?.turnStartedAt.getTime()).toBeGreaterThanOrEqual(beforeSecondPick);
   });
 
   it("rejects the final stage pick from a player who hasn't locked in a character yet", async () => {
@@ -677,160 +619,81 @@ describe("character lock-in gates stage striking", () => {
 });
 
 describe("strikeSameBans", () => {
-  async function seedCompletedThreeStrikeTurn(matchId: string, p1: string, p2: string) {
-    await prisma.matchGame.create({
+  const priorBans = COUNTERPICK_STAGES.slice(0, 3);
+
+  async function createCounterpick({
+    gameNumber = 4,
+    strikes = 0,
+    bothPicked = true,
+  } = {}) {
+    const striker = await createTestUser();
+    const picker = await createTestUser();
+    const match = await createMatch(striker.id, picker.id);
+    const turn = {
+      matchId: match.id,
+      actorAId: striker.id,
+      actorAStrikes: 3,
+      actorBId: picker.id,
+      actorBStrikes: 0,
+    };
+
+    if (gameNumber > 2) {
+      await prisma.matchGame.create({
+        data: {
+          ...turn,
+          gameNumber: 2,
+          struckStages: priorBans,
+          stagesRemaining: COUNTERPICK_STAGES.slice(3),
+        },
+      });
+    }
+
+    return prisma.matchGame.create({
       data: {
-        matchId,
-        gameNumber: 2,
-        actorAId: p1,
-        actorAStrikes: 3,
-        actorBId: p2,
-        actorBStrikes: 0,
-        struckStages: [COUNTERPICK_STAGES[0], COUNTERPICK_STAGES[1], COUNTERPICK_STAGES[2]],
-        stagesRemaining: COUNTERPICK_STAGES.slice(3),
+        ...turn,
+        gameNumber,
+        actorACharacter: "Mario",
+        actorBCharacter: bothPicked ? "Fox" : null,
+        struckStages: COUNTERPICK_STAGES.slice(0, strikes),
+        stagesRemaining: COUNTERPICK_STAGES.slice(strikes),
       },
     });
   }
 
-  it("applies the same 3 stages as the player's last completed 3-strike turn", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await seedCompletedThreeStrikeTurn(match.id, p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 4,
-        actorAId: p1.id,
-        actorAStrikes: 3,
-        actorBId: p2.id,
-        actorBStrikes: 0,
-        actorACharacter: "Mario",
-        actorBCharacter: "Fox",
-        stagesRemaining: [...COUNTERPICK_STAGES],
-      },
-    });
+  it("repeats the player's last three bans", async () => {
+    const game = await createCounterpick();
+    await strikeSameBans(game.actorAId, game.matchId, game.gameNumber);
 
-    await strikeSameBans(p1.id, match.id, 4);
-
-    const updated = await prisma.matchGame.findUnique({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 4 } },
-    });
-    expect(updated?.struckStages).toEqual([COUNTERPICK_STAGES[0], COUNTERPICK_STAGES[1], COUNTERPICK_STAGES[2]]);
-    expect(updated?.stagesRemaining).toEqual(COUNTERPICK_STAGES.slice(3));
+    const updated = await prisma.matchGame.findUniqueOrThrow({ where: { id: game.id } });
+    expect(updated.struckStages).toEqual(priorBans);
+    expect(updated.stagesRemaining).toEqual(COUNTERPICK_STAGES.slice(3));
   });
 
-  it("rejects when it isn't the calling player's turn to strike", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await seedCompletedThreeStrikeTurn(match.id, p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 4,
-        actorAId: p1.id,
-        actorAStrikes: 3,
-        actorBId: p2.id,
-        actorBStrikes: 0,
-        actorACharacter: "Mario",
-        actorBCharacter: "Fox",
-        stagesRemaining: [...COUNTERPICK_STAGES],
-      },
-    });
-
-    await expect(strikeSameBans(p2.id, match.id, 4)).rejects.toThrow(/not your turn/i);
+  it("rejects the counterpicker during the opponent's turn", async () => {
+    const game = await createCounterpick();
+    await expect(strikeSameBans(game.actorBId, game.matchId, game.gameNumber)).rejects.toThrow(/not your turn/i);
   });
 
-  it("rejects the counterpick loser — actorB never has a strike turn to repeat", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await seedCompletedThreeStrikeTurn(match.id, p1.id, p2.id);
-    // Game 4: p2 (actorA) already struck their 3 — it's the pick phase now,
-    // not a strike turn at all, so p1 (actorB) hits "striking is done"
-    // rather than a same-bans-specific rejection.
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 4,
-        actorAId: p2.id,
-        actorAStrikes: 3,
-        actorBId: p1.id,
-        actorBStrikes: 0,
-        actorACharacter: "Fox",
-        actorBCharacter: "Mario",
-        struckStages: [COUNTERPICK_STAGES[0], COUNTERPICK_STAGES[1], COUNTERPICK_STAGES[2]],
-        stagesRemaining: COUNTERPICK_STAGES.slice(3),
-      },
-    });
-
-    await expect(strikeSameBans(p1.id, match.id, 4)).rejects.toThrow(/striking is done/i);
+  it("rejects the counterpicker after striking is done", async () => {
+    const game = await createCounterpick({ strikes: 3 });
+    await expect(strikeSameBans(game.actorBId, game.matchId, game.gameNumber)).rejects.toThrow(
+      /striking is done/i,
+    );
   });
 
-  it("rejects when the player has already struck stages this turn", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await seedCompletedThreeStrikeTurn(match.id, p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 4,
-        actorAId: p1.id,
-        actorAStrikes: 3,
-        actorBId: p2.id,
-        actorBStrikes: 0,
-        actorACharacter: "Mario",
-        actorBCharacter: "Fox",
-        struckStages: [COUNTERPICK_STAGES[0]],
-        stagesRemaining: COUNTERPICK_STAGES.slice(1),
-      },
-    });
-
-    await expect(strikeSameBans(p1.id, match.id, 4)).rejects.toThrow(/already struck/i);
+  it("rejects when the player has already struck a stage this turn", async () => {
+    const game = await createCounterpick({ strikes: 1 });
+    await expect(strikeSameBans(game.actorAId, game.matchId, game.gameNumber)).rejects.toThrow(/already struck/i);
   });
 
-  it("rejects when there is no prior 3-strike turn to repeat", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 2,
-        actorAId: p1.id,
-        actorAStrikes: 3,
-        actorBId: p2.id,
-        actorBStrikes: 0,
-        actorACharacter: "Mario",
-        actorBCharacter: "Fox",
-        stagesRemaining: [...COUNTERPICK_STAGES],
-      },
-    });
-
-    await expect(strikeSameBans(p1.id, match.id, 2)).rejects.toThrow(/no prior bans/i);
+  it("rejects when there is no prior turn to repeat", async () => {
+    const game = await createCounterpick({ gameNumber: 2 });
+    await expect(strikeSameBans(game.actorAId, game.matchId, game.gameNumber)).rejects.toThrow(/no prior bans/i);
   });
 
   it("rejects before both characters are locked in", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await seedCompletedThreeStrikeTurn(match.id, p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 4,
-        actorAId: p1.id,
-        actorAStrikes: 3,
-        actorBId: p2.id,
-        actorBStrikes: 0,
-        actorACharacter: "Mario",
-        stagesRemaining: [...COUNTERPICK_STAGES],
-      },
-    });
-
-    await expect(strikeSameBans(p1.id, match.id, 4)).rejects.toThrow(/character/i);
+    const game = await createCounterpick({ bothPicked: false });
+    await expect(strikeSameBans(game.actorAId, game.matchId, game.gameNumber)).rejects.toThrow(/character/i);
   });
 });
 
@@ -967,20 +830,7 @@ describe("pickSameStage", () => {
 
 describe('stage proposal (mutual agreement, aka "Small?")', () => {
   it("works before either character is locked in — game 1's blind pick", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 1,
-        actorAId: p1.id,
-        actorAStrikes: 1,
-        actorBId: p2.id,
-        actorBStrikes: 2,
-        stagesRemaining: [...GAME_ONE_STAGES],
-      },
-    });
+    const { p1, p2, match } = await createStartedMatch();
 
     await proposeGameStage(p1.id, match.id, 1, GAME_ONE_STAGES[0]);
     await acceptProposedStage(p2.id, match.id, 1);
@@ -1017,20 +867,7 @@ describe('stage proposal (mutual agreement, aka "Small?")', () => {
   });
 
   it("lets the proposer withdraw, clearing the pending proposal", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 1,
-        actorAId: p1.id,
-        actorAStrikes: 1,
-        actorBId: p2.id,
-        actorBStrikes: 2,
-        stagesRemaining: [...GAME_ONE_STAGES],
-      },
-    });
+    const { p1, p2, match } = await createStartedMatch();
 
     await proposeGameStage(p1.id, match.id, 1, GAME_ONE_STAGES[0]);
     await expect(withdrawProposedStage(p2.id, match.id, 1)).rejects.toThrow(/no pending proposal/i);
@@ -1044,20 +881,7 @@ describe('stage proposal (mutual agreement, aka "Small?")', () => {
   });
 
   it("lets the other side decline, but not the proposer", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 1,
-        actorAId: p1.id,
-        actorAStrikes: 1,
-        actorBId: p2.id,
-        actorBStrikes: 2,
-        stagesRemaining: [...GAME_ONE_STAGES],
-      },
-    });
+    const { p1, p2, match } = await createStartedMatch();
 
     await proposeGameStage(p1.id, match.id, 1, GAME_ONE_STAGES[0]);
     await expect(declineProposedStage(p1.id, match.id, 1)).rejects.toThrow(/own proposal/i);
@@ -1072,20 +896,7 @@ describe('stage proposal (mutual agreement, aka "Small?")', () => {
   });
 
   it("rejects accepting your own proposal", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 1,
-        actorAId: p1.id,
-        actorAStrikes: 1,
-        actorBId: p2.id,
-        actorBStrikes: 2,
-        stagesRemaining: [...GAME_ONE_STAGES],
-      },
-    });
+    const { p1, match } = await createStartedMatch();
 
     await proposeGameStage(p1.id, match.id, 1, GAME_ONE_STAGES[0]);
     await expect(acceptProposedStage(p1.id, match.id, 1)).rejects.toThrow(/own proposal/i);
@@ -1227,32 +1038,38 @@ describe("practice mode character picks", () => {
 });
 
 describe("conflicting game reports", () => {
-  async function createPlayedGame(matchId: string) {
-    return prisma.matchGame.create({
+  async function createContestedGame() {
+    const p1 = await createTestUser();
+    const p2 = await createTestUser();
+    const match = await createMatch(p1.id, p2.id);
+
+    await prisma.matchGame.create({
       data: {
-        matchId,
+        matchId: match.id,
         gameNumber: 1,
-        actorAId: (await prisma.ratingMatch.findUniqueOrThrow({ where: { id: matchId } })).player1Id,
+        actorAId: p1.id,
         actorAStrikes: 1,
-        actorBId: (await prisma.ratingMatch.findUniqueOrThrow({ where: { id: matchId } })).player2Id,
+        actorBId: p2.id,
         actorBStrikes: 2,
         finalStage: "Battlefield",
       },
     });
+
+    await reportGameResult(p1.id, match.id, 1, true);
+    await reportGameResult(p2.id, match.id, 1, true);
+    return { p1, p2, match };
+  }
+
+  function getGame(matchId: string, gameNumber: number) {
+    return prisma.matchGame.findUniqueOrThrow({
+      where: { matchId_gameNumber: { matchId, gameNumber } },
+    });
   }
 
   it("contests the game on a conflicting second report instead of escalating it", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await createPlayedGame(match.id);
+    const { p1, p2, match } = await createContestedGame();
 
-    await reportGameResult(p1.id, match.id, 1, true);
-    await reportGameResult(p2.id, match.id, 1, true); // both claim the win
-
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getGame(match.id, 1);
     expect(game.winnerId).toBeNull();
     expect(game.reportedWinnerId).toBe(p1.id);
     expect(game.secondReportWinnerId).toBe(p2.id);
@@ -1262,80 +1079,48 @@ describe("conflicting game reports", () => {
   });
 
   it("resolves the game when a player changes their contested claim to match the opponent", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await createPlayedGame(match.id);
+    const { p1, p2, match } = await createContestedGame();
 
-    await reportGameResult(p1.id, match.id, 1, true);
-    await reportGameResult(p2.id, match.id, 1, true); // contested
     await reportGameResult(p2.id, match.id, 1, false); // p2 concedes — flip
 
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getGame(match.id, 1);
     expect(game.winnerId).toBe(p1.id);
     expect(game.disputeRequestedAt).toBeNull();
   });
 
   it("resolves the game when the first reporter changes their contested claim to match", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await createPlayedGame(match.id);
+    const { p1, p2, match } = await createContestedGame();
 
-    await reportGameResult(p1.id, match.id, 1, true);
-    await reportGameResult(p2.id, match.id, 1, true); // contested
     await reportGameResult(p1.id, match.id, 1, false); // p1 concedes — flip
 
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getGame(match.id, 1);
     expect(game.winnerId).toBe(p2.id);
     expect(game.disputeRequestedAt).toBeNull();
   });
 
   it("realigns the next game's seats when a contested claim flip contradicts the working assumption", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await createPlayedGame(match.id);
-
-    await reportGameResult(p1.id, match.id, 1, true);
-    await reportGameResult(p2.id, match.id, 1, true); // contested
+    const { p1, p2, match } = await createContestedGame();
 
     // Game 2 was created off the first reporter's claim while game 1 was
     // still unresolved.
-    const game2Before = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 2 } },
-    });
+    const game2Before = await getGame(match.id, 2);
     expect(game2Before.actorAId).toBe(p1.id);
     expect(game2Before.actorBId).toBe(p2.id);
 
     await reportGameResult(p1.id, match.id, 1, false); // p1 concedes — p2 actually won
 
-    const game1 = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game1 = await getGame(match.id, 1);
     expect(game1.winnerId).toBe(p2.id);
 
     // The real winner strikes first and locks in their character first —
     // not whoever the contested game assumed.
-    const game2 = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 2 } },
-    });
+    const game2 = await getGame(match.id, 2);
     expect(game2.actorAId).toBe(p2.id);
     expect(game2.actorBId).toBe(p1.id);
   });
 
   it("leaves a next game's seats alone once it's already been started", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await createPlayedGame(match.id);
-
-    await reportGameResult(p1.id, match.id, 1, true);
-    await reportGameResult(p2.id, match.id, 1, true); // contested
+    const { p1, match } = await createContestedGame();
 
     // Game 2 gets underway under the working assumption before the flip —
     // the character lock happened under that seat assignment, so re-seating
@@ -1344,26 +1129,17 @@ describe("conflicting game reports", () => {
 
     await reportGameResult(p1.id, match.id, 1, false); // flip
 
-    const game2 = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 2 } },
-    });
+    const game2 = await getGame(match.id, 2);
     expect(game2.actorAId).toBe(p1.id);
     expect(game2.actorACharacter).toBe("Mario");
   });
 
   it("records one side's re-confirmation without escalating until the other confirms", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await createPlayedGame(match.id);
+    const { p1, match } = await createContestedGame();
 
-    await reportGameResult(p1.id, match.id, 1, true);
-    await reportGameResult(p2.id, match.id, 1, true); // contested
     await reportGameResult(p1.id, match.id, 1, true); // p1 re-confirms
 
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getGame(match.id, 1);
     expect(game.reporterConfirmedAt).not.toBeNull();
     expect(game.secondReporterConfirmedAt).toBeNull();
     expect(game.disputeRequestedAt).toBeNull();
@@ -1371,19 +1147,12 @@ describe("conflicting game reports", () => {
   });
 
   it("escalates to a mod dispute once both sides re-confirm their conflicting claims", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await createPlayedGame(match.id);
+    const { p1, p2, match } = await createContestedGame();
 
-    await reportGameResult(p1.id, match.id, 1, true);
-    await reportGameResult(p2.id, match.id, 1, true); // contested
     await reportGameResult(p1.id, match.id, 1, true); // p1 re-confirms
     await reportGameResult(p2.id, match.id, 1, true); // p2 re-confirms → escalate
 
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getGame(match.id, 1);
     expect(game.disputeRequestedAt).not.toBeNull();
     expect(game.winnerId).toBeNull();
     const matchRow = await prisma.ratingMatch.findUniqueOrThrow({ where: { id: match.id } });
@@ -1391,18 +1160,11 @@ describe("conflicting game reports", () => {
   });
 
   it("escalates immediately via the dispute action without needing both confirmations", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await createPlayedGame(match.id);
+    const { p1, match } = await createContestedGame();
 
-    await reportGameResult(p1.id, match.id, 1, true);
-    await reportGameResult(p2.id, match.id, 1, true); // contested
     await escalateGameDispute(p1.id, match.id, 1);
 
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getGame(match.id, 1);
     expect(game.disputeRequestedAt).not.toBeNull();
     expect(game.winnerId).toBeNull();
     expect(game.reporterConfirmedAt).toBeNull(); // no re-confirmation happened

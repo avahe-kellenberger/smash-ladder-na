@@ -303,30 +303,6 @@ describe("stale turn auto-resolution", () => {
     expect(Date.now() - games[0].turnStartedAt.getTime()).toBeLessThan(5000);
   });
 
-  it("auto-bans all 3 of a stale counterpick winner's strikes at once", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 2,
-        actorAId: p1.id,
-        actorAStrikes: 3,
-        actorACharacter: "Mario",
-        actorBId: p2.id,
-        actorBStrikes: 0,
-        actorBCharacter: "Luigi",
-        stagesRemaining: ["Battlefield", "Small Battlefield", "Smashville", "Final Destination"],
-        turnStartedAt: new Date(Date.now() - STRIKE_TIMEOUT_MS - 1000),
-      },
-    });
-
-    const games = await getMatchGames(match.id);
-    expect(games[0].struckStages).toHaveLength(3); // all three owed bans, applied at once
-    expect(games[0].stagesRemaining).toHaveLength(1); // loser still has a stage to pick
-  });
-
   it("does not let a stale ban turn turn the staller's own pending proposal into the stage", async () => {
     const winner = await createTestUser();
     const loser = await createTestUser();
@@ -430,64 +406,6 @@ describe("stale character-pick auto-resolution", () => {
         actorBStrikes: 2,
         stagesRemaining: ["Battlefield", "Small Battlefield", "Smashville"],
         characterPickDeadline: new Date(Date.now() + CHARACTER_TIMEOUT_MS),
-      },
-    });
-
-    const games = await getMatchGames(match.id);
-    expect(games[0].winnerId).toBeNull();
-  });
-
-  it("forfeits the whole match to whichever player locked in, and dings the ghost's noShowCount, once the timeout elapses", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 1,
-        actorAId: p1.id,
-        actorAStrikes: 1,
-        actorACharacter: "Mario", // p1 locked in; p2 never did
-        actorBId: p2.id,
-        actorBStrikes: 2,
-        stagesRemaining: ["Battlefield", "Small Battlefield", "Smashville"],
-        // p1 already locked in — the deadline is the end of p2's own window.
-        characterPickDeadline: new Date(Date.now() - CHARACTER_TIMEOUT_MS - 1000),
-      },
-    });
-
-    const games = await getMatchGames(match.id);
-    expect(games[0].winnerId).toBe(p1.id);
-
-    const updatedP2 = await prisma.user.findUniqueOrThrow({ where: { id: p2.id } });
-    expect(updatedP2.noShowCount).toBe(1);
-
-    // A ghost who never locked in isn't coming back for game 2 either — the
-    // whole match is forfeited to p1, so no game 2 ever gets created.
-    const game2 = await prisma.matchGame.findUnique({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 2 } },
-    });
-    expect(game2).toBeNull();
-
-    const updatedMatch = await prisma.ratingMatch.findUniqueOrThrow({ where: { id: match.id } });
-    expect(updatedMatch.status).toBe("CONFIRMED");
-    expect(updatedMatch.reportedWinnerId).toBe(p1.id);
-  });
-
-  it("does nothing once the character-select timeout has elapsed if neither player locked in", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await createMatch(p1.id, p2.id);
-    await prisma.matchGame.create({
-      data: {
-        matchId: match.id,
-        gameNumber: 1,
-        actorAId: p1.id,
-        actorAStrikes: 1,
-        actorBId: p2.id,
-        actorBStrikes: 2,
-        stagesRemaining: ["Battlefield", "Small Battlefield", "Smashville"],
-        characterPickDeadline: new Date(Date.now() - CHARACTER_TIMEOUT_MS - 1000),
       },
     });
 

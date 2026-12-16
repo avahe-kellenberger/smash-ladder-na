@@ -194,56 +194,49 @@ describe("disputes", () => {
 });
 
 describe("requestDisputeResolution", () => {
-  it("records the first vote without resolving anything", async () => {
+  async function createDisputedMatch() {
     const p1 = await createTestUser();
     const p2 = await createTestUser();
     const match = await prisma.ratingMatch.create({
       data: { player1Id: p1.id, player2Id: p2.id, status: MatchStatus.PENDING_REPORT, expiresAt: new Date() },
     });
+
     await createDisputedGame(match.id, p1.id, p2.id);
+    return { p1, p2, match };
+  }
+
+  function getFirstGame(matchId: string) {
+    return prisma.matchGame.findUniqueOrThrow({
+      where: { matchId_gameNumber: { matchId, gameNumber: 1 } },
+    });
+  }
+
+  it("records the first vote without resolving anything", async () => {
+    const { p1, match } = await createDisputedMatch();
 
     const result = await requestDisputeResolution(p1.id, match.id, 1, p1.id);
     expect(result).toEqual({ resolved: false });
 
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getFirstGame(match.id);
     expect(game.winnerId).toBeNull();
     expect(game.disputeResolutionWinnerId).toBe(p1.id);
     expect(game.disputeResolutionById).toBe(p1.id);
   });
 
   it("resolves the game immediately once both sides agree", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await prisma.ratingMatch.create({
-      data: { player1Id: p1.id, player2Id: p2.id, status: MatchStatus.PENDING_REPORT, expiresAt: new Date() },
-    });
-    await createDisputedGame(match.id, p1.id, p2.id);
+    const { p1, p2, match } = await createDisputedMatch();
 
     await requestDisputeResolution(p1.id, match.id, 1, p1.id);
     const result = await requestDisputeResolution(p2.id, match.id, 1, p1.id);
 
     expect(result.resolved).toBe(true);
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getFirstGame(match.id);
     expect(game.winnerId).toBe(p1.id);
     expect(await listDisputedGames()).toHaveLength(0);
   });
 
   it("resolves the game when both players vote at the same time", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await prisma.ratingMatch.create({
-      data: {
-        player1Id: p1.id,
-        player2Id: p2.id,
-        status: MatchStatus.PENDING_REPORT,
-        expiresAt: new Date(),
-      },
-    });
-    await createDisputedGame(match.id, p1.id, p2.id);
+    const { p1, p2, match } = await createDisputedMatch();
 
     const results = await Promise.all([
       requestDisputeResolution(p1.id, match.id, 1, p1.id),
@@ -251,9 +244,7 @@ describe("requestDisputeResolution", () => {
     ]);
     expect(results.filter((result) => result.resolved)).toHaveLength(1);
 
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getFirstGame(match.id);
     expect(game.winnerId).toBe(p1.id);
   });
 
@@ -276,20 +267,13 @@ describe("requestDisputeResolution", () => {
   });
 
   it("resets both votes when the second vote disagrees, leaving it disputed", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await prisma.ratingMatch.create({
-      data: { player1Id: p1.id, player2Id: p2.id, status: MatchStatus.PENDING_REPORT, expiresAt: new Date() },
-    });
-    await createDisputedGame(match.id, p1.id, p2.id);
+    const { p1, p2, match } = await createDisputedMatch();
 
     await requestDisputeResolution(p1.id, match.id, 1, p1.id);
     const result = await requestDisputeResolution(p2.id, match.id, 1, p2.id);
 
     expect(result).toEqual({ resolved: false, stillDisputed: true });
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getFirstGame(match.id);
     expect(game.winnerId).toBeNull();
     expect(game.disputeResolutionWinnerId).toBeNull();
     expect(game.disputeResolutionById).toBeNull();
@@ -297,30 +281,18 @@ describe("requestDisputeResolution", () => {
   });
 
   it("lets the same player revise their own pending vote", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
-    const match = await prisma.ratingMatch.create({
-      data: { player1Id: p1.id, player2Id: p2.id, status: MatchStatus.PENDING_REPORT, expiresAt: new Date() },
-    });
-    await createDisputedGame(match.id, p1.id, p2.id);
+    const { p1, p2, match } = await createDisputedMatch();
 
     await requestDisputeResolution(p1.id, match.id, 1, p1.id);
     await requestDisputeResolution(p1.id, match.id, 1, p2.id);
 
-    const game = await prisma.matchGame.findUniqueOrThrow({
-      where: { matchId_gameNumber: { matchId: match.id, gameNumber: 1 } },
-    });
+    const game = await getFirstGame(match.id);
     expect(game.disputeResolutionWinnerId).toBe(p2.id);
   });
 
   it("rejects a non-participant", async () => {
-    const p1 = await createTestUser();
-    const p2 = await createTestUser();
+    const { p1, match } = await createDisputedMatch();
     const outsider = await createTestUser();
-    const match = await prisma.ratingMatch.create({
-      data: { player1Id: p1.id, player2Id: p2.id, status: MatchStatus.PENDING_REPORT, expiresAt: new Date() },
-    });
-    await createDisputedGame(match.id, p1.id, p2.id);
 
     await expect(requestDisputeResolution(outsider.id, match.id, 1, p1.id)).rejects.toThrow(/not a participant/i);
   });

@@ -49,12 +49,12 @@ function joinForm() {
   return formData;
 }
 
-describe("joinLobby", () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.mocked(auth).mockResolvedValue({ user: { id: "user-1" } } as never);
-  });
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(auth).mockResolvedValue({ user: { id: "user-1" } } as never);
+});
 
+describe("joinLobby", () => {
   it("revalidates the lobby even when pairing throws after queueing the player", async () => {
     vi.mocked(joinLobbyAndTryPair).mockRejectedValue(new Error("pairing exploded"));
 
@@ -81,11 +81,6 @@ describe("joinLobby", () => {
 });
 
 describe("acceptStageProposal", () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.mocked(auth).mockResolvedValue({ user: { id: "user-1" } } as never);
-  });
-
   it("passes the displayed stage and refreshes when the proposal has changed", async () => {
     vi.mocked(acceptProposedStage).mockRejectedValue(
       new Error("The stage proposal changed. Review it before accepting."),

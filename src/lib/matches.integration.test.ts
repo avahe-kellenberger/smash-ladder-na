@@ -405,11 +405,17 @@ describe("applyEloAndConfirm — Glicko-2 season", () => {
   });
 });
 
+async function createMatchForCorrection() {
+  const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
+  const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
+  const match = await createConfirmedMatch(p1.id, p2.id);
+
+  return { p1, p2, match };
+}
+
 describe("requestResultCorrection", () => {
   it("does nothing until both sides submit the same correction", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id); // p1 reported as winner
+    const { p1, p2, match } = await createMatchForCorrection();
 
     const first = await requestResultCorrection(p1.id, match.id, p2.id); // p1 now says p2 won
     expect(first.applied).toBe(false);
@@ -425,9 +431,7 @@ describe("requestResultCorrection", () => {
     // local environment happened to configure that instance, whose seasons
     // ran Elo. The instance a test runs under should not decide its math.
     await prisma.season.create({ data: { name: "Elo Season", algorithm: RatingAlgorithm.ELO } });
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id); // p1 (player1) wins originally
+    const { p1, p2, match } = await createMatchForCorrection();
 
     await requestResultCorrection(p1.id, match.id, p2.id); // p1 admits p2 actually won
     const second = await requestResultCorrection(p2.id, match.id, p2.id); // p2 agrees p2 won
@@ -463,9 +467,7 @@ describe("requestResultCorrection", () => {
   });
 
   it("flags correctionDisputed when the two sides disagree", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id); // p1 confirmed as winner
+    const { p1, p2, match } = await createMatchForCorrection();
 
     await requestResultCorrection(p1.id, match.id, p2.id); // p1 admits p2 actually won
     const second = await requestResultCorrection(p2.id, match.id, p1.id); // p2 insists p1 really won
@@ -478,19 +480,16 @@ describe("requestResultCorrection", () => {
   });
 
   it("rejects a correction once a newer match has been confirmed for either player", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
+    const { p1, p2, match } = await createMatchForCorrection();
     const p3 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id);
+
     await createConfirmedMatch(p1.id, p3.id); // p1 plays again after
 
     await expect(requestResultCorrection(p1.id, match.id, p2.id)).rejects.toThrow(/newer match/i);
   });
 
   it("rejects a correction once the match's season has ended", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id);
+    const { p1, p2, match } = await createMatchForCorrection();
 
     await endActiveSeasonAndStartNext();
 
@@ -498,10 +497,8 @@ describe("requestResultCorrection", () => {
   });
 
   it("rejects a non-participant", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
+    const { p2, match } = await createMatchForCorrection();
     const outsider = await createTestUser();
-    const match = await createConfirmedMatch(p1.id, p2.id);
 
     await expect(requestResultCorrection(outsider.id, match.id, p2.id)).rejects.toThrow(/not a participant/i);
   });
@@ -509,9 +506,7 @@ describe("requestResultCorrection", () => {
 
 describe("resolveMatchCorrection", () => {
   it("applies a mod's decision on a disputed correction", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id);
+    const { p1, p2, match } = await createMatchForCorrection();
 
     await requestResultCorrection(p1.id, match.id, p1.id); // p1 says p1 (self) won — no change
     await requestResultCorrection(p2.id, match.id, p2.id); // p2 disagrees, says p2 won
@@ -534,9 +529,7 @@ describe("adminOverrideMatchResult", () => {
     // local environment happened to configure that instance, whose seasons
     // ran Elo. The instance a test runs under should not decide its math.
     await prisma.season.create({ data: { name: "Elo Season", algorithm: RatingAlgorithm.ELO } });
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id); // p1 confirmed as winner
+    const { p1, p2, match } = await createMatchForCorrection();
 
     await adminOverrideMatchResult(match.id, p2.id);
 
@@ -558,9 +551,7 @@ describe("adminOverrideMatchResult", () => {
     // on the winner already standing moves nobody, and a 0 row in history
     // would read as a set that didn't count.
     await prisma.season.create({ data: { name: "Elo Season", algorithm: RatingAlgorithm.ELO } });
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id); // p1 confirmed as winner
+    const { p1, match } = await createMatchForCorrection();
 
     await adminOverrideMatchResult(match.id, p1.id);
 
@@ -579,10 +570,9 @@ describe("adminOverrideMatchResult", () => {
   });
 
   it("rejects it once a newer match has been confirmed for either player, same as a self-service correction", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
+    const { p1, p2, match } = await createMatchForCorrection();
     const p3 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id);
+
     await createConfirmedMatch(p1.id, p3.id);
 
     await expect(adminOverrideMatchResult(match.id, p2.id)).rejects.toThrow(/newer match/i);
@@ -591,10 +581,9 @@ describe("adminOverrideMatchResult", () => {
 
 describe("adminCorrectOldMatchResult", () => {
   it("flips the winner and adjusts current rating by the negated delta, even with newer matches on top", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
+    const { p1, p2, match } = await createMatchForCorrection();
     const p3 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id); // p1 confirmed as winner
+
     // A newer match for p1 — this is exactly what blocks adminOverrideMatchResult,
     // but shouldn't block this relative-delta path.
     await createConfirmedMatch(p1.id, p3.id);
@@ -627,9 +616,8 @@ describe("adminCorrectOldMatchResult", () => {
   });
 
   it("flips each game's recorded winner to the other player", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id);
+    const { p1, p2, match } = await createMatchForCorrection();
+
     await prisma.matchGame.createMany({
       data: [
         {
@@ -677,9 +665,7 @@ describe("adminCorrectOldMatchResult", () => {
     // getPlayerMatchHistory reads those columns directly, not RatingHistory,
     // so the new winner's profile showed them winning next to a rating line
     // that still said they lost.
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id); // p1 recorded as winner, gained rating
+    const { p1, p2, match } = await createMatchForCorrection();
 
     await adminCorrectOldMatchResult(match.id, p2.id);
 
@@ -708,9 +694,7 @@ describe("adminCorrectOldMatchResult", () => {
   });
 
   it("rejects when the requested winner is already the recorded winner", async () => {
-    const p1 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const p2 = await createTestUser({ rating: 1500, gamesPlayed: 20 });
-    const match = await createConfirmedMatch(p1.id, p2.id);
+    const { p1, match } = await createMatchForCorrection();
 
     await expect(adminCorrectOldMatchResult(match.id, p1.id)).rejects.toThrow(/already has that winner/i);
   });
