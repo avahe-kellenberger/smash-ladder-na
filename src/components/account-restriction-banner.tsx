@@ -8,7 +8,7 @@ import { tr } from "@/lib/lang";
 // Site-wide notice for a banned or suspended account.
 //
 // Without this the only thing a restricted player ever saw was a server
-// action failing: requireNotBanned throws, Next.js strips the message in
+// action failing: requireRankedAccess throws, Next.js strips the message in
 // production, and they get an opaque error digest. Players reasonably read
 // that as the site being broken rather than as a moderation decision — and
 // mods had no way to tell whether the person had even been informed. This

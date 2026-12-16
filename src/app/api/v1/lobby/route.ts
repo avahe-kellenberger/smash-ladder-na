@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
-import { resolveApiUser } from "@/lib/api-tokens";
+import { resolveApiUser } from "@/lib/api-auth";
 import { effectiveArenaPassword } from "@/lib/arena";
 import {
   CANCEL_GRACE_PERIOD_SECONDS,
   getRoomHostId,
   getUnresolvedMatchForUser,
-  hasOpponentEngaged,
+  hasDecidedOrReportedGame,
+  opponentActivityBlocksCancel,
 } from "@/lib/matches";
 import {
   getActiveLobbyEntry,
@@ -22,26 +23,31 @@ import { getMatchActionSummary, isDisputedGame, type MatchActionSummary } from "
 import { characterPickState, lastPlayedStage, lastSameBans, tallySetWins } from "@/lib/match-games";
 import { COUNTERPICK_STAGES, GAME_ONE_STAGES } from "@/lib/stages";
 import { characterPickLabel } from "@/lib/characters";
+import { getLobbyChat } from "./chat/get-lobby-chat";
 
 export async function GET(request: Request) {
-  const userId = await resolveApiUser(request);
-  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await resolveApiUser(request);
+  if (!auth.ok) return auth.response;
+
+  const { userId } = auth;
 
   await retryPairForWaitingUser(userId);
   const entry = await getActiveLobbyEntry(userId);
   if (entry?.status === "WAITING") await touchWaitingLobbyEntry(userId);
 
   if (entry?.status === "PAIRED" && entry.match) {
-    const hostId = getRoomHostId(entry.match);
-    const host = hostId === entry.match.player1Id ? entry.match.player1 : entry.match.player2;
     const match = entry.match;
-
-    const games = await prisma.matchGame.findMany({
-      where: { matchId: match.id },
-      orderBy: { gameNumber: "asc" },
-    });
-
+    const hostId = getRoomHostId(match);
+    const host = hostId === match.player1Id ? match.player1 : match.player2;
     const opponentId = match.player1Id === userId ? match.player2Id : match.player1Id;
+
+    const [games, { chat, opponentCommented }] = await Promise.all([
+      prisma.matchGame.findMany({
+        where: { matchId: match.id },
+        orderBy: { gameNumber: "asc" },
+      }),
+      getLobbyChat(userId, match.id, opponentId, new URL(request.url).searchParams),
+    ]);
 
     const finished = match.status === MatchStatus.CONFIRMED ||
       match.status === MatchStatus.CANCELLED ||
@@ -51,8 +57,7 @@ export async function GET(request: Request) {
       ? !!(await getUnresolvedMatchForUser(opponentId))
       : false;
 
-    const connectionReported = match.connectionReports.length > 0;
-    const matchOptions = await getMatchOptions(userId, match, games, connectionReported);
+    const matchOptions = getMatchOptions(userId, match, games, opponentCommented);
 
     const disputedGames = games.filter(isDisputedGame).map((game) => {
       const isReporter = game.reportedById === userId;
@@ -82,6 +87,7 @@ export async function GET(request: Request) {
           arenaPassword: effectiveArenaPassword(host),
           opponentUnavailable,
           matchOptions,
+          chat,
           game: getPlayerGameDetails(userId, match, games),
           score: { yours: wins[userId] ?? 0, opponent: wins[opponentId] ?? 0 },
           disputedGames,
@@ -93,27 +99,28 @@ export async function GET(request: Request) {
   return NextResponse.json({ entry });
 }
 
-async function getMatchOptions(
+function getMatchOptions(
   userId: string,
-  match: RatingMatch,
+  match: RatingMatch & { connectionReports: { id: string }[] },
   games: MatchGame[],
-  connectionReported: boolean,
+  opponentCommented: boolean,
 ) {
   if (match.status !== MatchStatus.PENDING_REPORT && match.status !== MatchStatus.REPORTED) return null;
 
   const opponentId = match.player1Id === userId ? match.player2Id : match.player1Id;
-  const gameHasWinnerOrReport = games.some((game) => game.winnerId !== null || game.reportedById !== null);
   const gameOne = games.find((game) => game.gameNumber === 1) ?? null;
-  const opponentEngaged = gameHasWinnerOrReport || await hasOpponentEngaged(match.id, opponentId, gameOne);
+  const requiresSurrender = hasDecidedOrReportedGame(games) ||
+    opponentActivityBlocksCancel(opponentId, gameOne, opponentCommented);
+
   const isPlayer1 = match.player1Id === userId;
   const cancelReadyAt = match.createdAt.getTime() + CANCEL_GRACE_PERIOD_SECONDS * 1000;
 
   return {
-    exitAction: opponentEngaged ? "surrender" : "cancel",
+    exitAction: requiresSurrender ? "surrender" : "cancel",
     cancelAvailableInSeconds: Math.max(0, Math.ceil((cancelReadyAt - Date.now()) / 1000)),
     youRequestedCancel: !!(isPlayer1 ? match.player1CancelRequestedAt : match.player2CancelRequestedAt),
     opponentRequestedCancel: !!(isPlayer1 ? match.player2CancelRequestedAt : match.player1CancelRequestedAt),
-    connectionReported,
+    connectionReported: match.connectionReports.length > 0,
   };
 }
 
@@ -237,8 +244,10 @@ function getTimeRemainingSeconds(deadlineIso: string | null) {
 // — same "not an error to call twice" behavior joinLobbyAndTryPair already
 // has for the web UI (see its own comments on the race it handles).
 export async function POST(request: Request) {
-  const userId = await resolveApiUser(request);
-  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await resolveApiUser(request);
+  if (!auth.ok) return auth.response;
+
+  const { userId } = auth;
 
   const body = await request.json().catch(() => ({}));
   const isPracticing = body?.isPracticing === true;
@@ -263,8 +272,10 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const userId = await resolveApiUser(request);
-  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await resolveApiUser(request);
+  if (!auth.ok) return auth.response;
+
+  const { userId } = auth;
 
   await cancelLobbyEntry(userId);
   return NextResponse.json({ ok: true });

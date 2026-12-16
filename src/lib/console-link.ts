@@ -1,3 +1,4 @@
+import { loadUnbannedAccount } from "@/lib/account";
 import { createHash, createHmac, randomInt } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
@@ -111,6 +112,7 @@ export async function createConsoleLink(deviceSecret: string, clientIp: string |
 }
 
 export async function linkConsoleToAccount(code: string, userId: string) {
+  await loadUnbannedAccount(userId);
   await enforcePairingRateLimit(`approve:${userId}`, 10);
 
   return prisma.$transaction(async (tx) => {

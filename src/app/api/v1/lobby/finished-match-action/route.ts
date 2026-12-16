@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { MatchStatus } from "@/generated/prisma/enums";
-import { resolveApiUser } from "@/lib/api-tokens";
+import { resolveApiUser } from "@/lib/api-auth";
 import { getActiveLobbyEntry } from "@/lib/lobby";
 import { LocalizedError } from "@/lib/localized-error";
 import { leaveMatch, requestRematch } from "@/lib/matches";
@@ -12,10 +12,10 @@ const requestSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const userId = await resolveApiUser(request);
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await resolveApiUser(request);
+  if (!auth.ok) return auth.response;
+
+  const { userId } = auth;
 
   let body;
   try {

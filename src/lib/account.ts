@@ -12,9 +12,9 @@ import { LocalizedError } from "@/lib/localized-error";
 // Small-start launch control: while set, only players who've declared this
 // exact region can join the ranked lobby or free battle. Unset (the default)
 // once ready to open up beyond the initial region.
-const LAUNCH_REGION_LOCK = process.env.LAUNCH_REGION_LOCK?.trim() || null;
+export function requireRegionUnlocked(region: string | null) {
+  const LAUNCH_REGION_LOCK = process.env.LAUNCH_REGION_LOCK?.trim();
 
-function requireRegionUnlocked(region: string | null) {
   if (LAUNCH_REGION_LOCK && region !== LAUNCH_REGION_LOCK) {
     throw new LocalizedError({
       en: `${SITE_NAME} is ${LAUNCH_REGION_LOCK}-only while we ramp up — set your region to ${LAUNCH_REGION_LOCK} on the Lobby page to join in.`,
@@ -45,39 +45,42 @@ export async function liftExpiredSuspension(
   return UserStatus.ACTIVE;
 }
 
-// Two graduated restriction levels (mirrors Smashmate's manner-violation
-// tiers): a BANNED user (Level 2) loses everything. A SUSPENDED user
-// (Level 1) keeps playing ranked — that's the core activity, and disputes
-// already give it its own accountability path — but loses the lighter-touch
-// privileges: free battle and filing new conduct reports (no retaliation).
-//
-// Session/JWT data can go stale, so both checks re-read status fresh from
-// the DB rather than trusting whatever was true at sign-in.
-export async function requireNotBanned(userId: string) {
+export const ACCOUNT_BANNED = {
+  en: "Your account has been banned.",
+  es: "Tu cuenta ha sido baneada.",
+};
+
+export class AccountBannedError extends LocalizedError {
+  constructor() {
+    super(ACCOUNT_BANNED);
+  }
+}
+
+export function throwIfBanned(status: UserStatus) {
+  if (status === UserStatus.BANNED) throw new AccountBannedError();
+}
+
+// Read the current status because a session can outlive a change in account restrictions.
+// Console linking only needs this check. Both play and reporting also require an unlocked region.
+export async function loadUnbannedAccount(userId: string) {
   const user = await prisma.user.findUniqueOrThrow({
     where: { id: userId },
     select: { status: true, region: true, suspendedUntil: true },
   });
-  if (user.status === UserStatus.BANNED) {
-    throw new LocalizedError({
-      en: "Your account has been banned.",
-      es: "Tu cuenta ha sido baneada.",
-    });
-  }
+
+  throwIfBanned(user.status);
+  return user;
+}
+
+// Suspended players can still play ranked matches and resolve disputes.
+export async function requireRankedAccess(userId: string) {
+  const user = await loadUnbannedAccount(userId);
   requireRegionUnlocked(user.region);
 }
 
+// Friendlies, tournaments and new reports require an unlocked region and no active suspension.
 export async function requireActiveUser(userId: string) {
-  const user = await prisma.user.findUniqueOrThrow({
-    where: { id: userId },
-    select: { status: true, region: true, suspendedUntil: true },
-  });
-  if (user.status === UserStatus.BANNED) {
-    throw new LocalizedError({
-      en: "Your account has been banned.",
-      es: "Tu cuenta ha sido baneada.",
-    });
-  }
+  const user = await loadUnbannedAccount(userId);
   const status = await liftExpiredSuspension(userId, user);
   if (status === UserStatus.SUSPENDED) {
     throw new LocalizedError({
@@ -85,6 +88,7 @@ export async function requireActiveUser(userId: string) {
       es: "Tu cuenta está suspendida — no puedes publicar en Amistosos ni reportar, pero el juego clasificatorio sigue disponible.",
     });
   }
+
   requireRegionUnlocked(user.region);
 }
 

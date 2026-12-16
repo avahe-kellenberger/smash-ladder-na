@@ -1,14 +1,19 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { prisma } from "@/lib/db";
 import { COUNTERPICK_STAGES } from "@/lib/stages";
 import { createDirectMatch } from "@/lib/lobby";
-import { GET, POST } from "./route";
+import { sendMatchComment } from "@/lib/match-comments";
+import { GET as getMe } from "../me/route";
+import { PATCH as updateRoomCode } from "./room-code/route";
+import { POST as sendChat } from "./chat/route";
+import { CHAT_HISTORY_LIMIT, chatIdsHash } from "./chat/sync";
+import { DELETE, GET, POST } from "./route";
 import { POST as handleGameAction } from "./game-action/route";
 import { POST as updateMatch } from "./finished-match-action/route";
 import { POST as setRoomCode } from "./match-room-code/route";
 import { generateApiToken } from "@/lib/api-tokens";
 import { createTestUser } from "@/test/factories";
-import { CANCEL_GRACE_PERIOD_SECONDS, getRoomHostId, requestMutualCancel } from "@/lib/matches";
+import { CANCEL_GRACE_PERIOD_SECONDS, getRoomHostId, leaveMatch, requestMutualCancel } from "@/lib/matches";
 import {
   CHARACTER_TIMEOUT_MS,
   REPORT_TIMEOUT_MS,
@@ -22,8 +27,9 @@ import {
   strikeGameStage,
 } from "@/lib/match-games";
 
-function createApiRequest(token: string, method: string, path: string) {
+function createApiRequest(token: string, method: string, path: string, query?: Record<string, string>) {
   const url = new URL(`http://localhost/api/v1/${path}`);
+  url.search = new URLSearchParams(query).toString();
 
   return new Request(url, {
     method,
@@ -39,8 +45,8 @@ async function joinQueue(userId: string, expectedStatus: "WAITING" | "PAIRED") {
   return token;
 }
 
-async function getLobbyMatch(token: string) {
-  const response = await GET(createApiRequest(token, "GET", "lobby"));
+async function getLobbyMatch(token: string, query?: Record<string, string>) {
+  const response = await GET(createApiRequest(token, "GET", "lobby", query));
   expect(response.status).toBe(200);
   const body = await response.json();
   return body.entry.match;
@@ -71,6 +77,10 @@ function postFinishedAction(token: string, matchId: string, action: "leave" | "r
 
 function postGameAction(token: string, matchId: string, action: string, details: object = {}) {
   return handleGameAction(postRequest(token, "game-action", { matchId, action, ...details }));
+}
+
+function postChat(token: string, matchId: string, quickMessageIndex: number) {
+  return sendChat(postRequest(token, "chat", { matchId, quickMessageIndex }));
 }
 
 async function cancelTogether(matchId: string, hostId: string, guestId: string) {
@@ -123,6 +133,225 @@ async function createContestedGame() {
 
   return match;
 }
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+test("a ban blocks all authenticated endpoints until reinstatement", async () => {
+  const user = await createTestUser();
+  const token = await generateApiToken(user.id, "switch");
+  await prisma.user.update({ where: { id: user.id }, data: { status: "BANNED" } });
+
+  const endpoints = [
+    ["GET", "me", getMe],
+    ["GET", "lobby", GET],
+    ["POST", "lobby", POST],
+    ["DELETE", "lobby", DELETE],
+    ["PATCH", "lobby/room-code", updateRoomCode],
+    ["POST", "lobby/match-room-code", setRoomCode],
+    ["POST", "lobby/game-action", handleGameAction],
+    ["POST", "lobby/finished-match-action", updateMatch],
+    ["POST", "lobby/chat", sendChat],
+  ] as const;
+
+  for (const [method, path, handle] of endpoints) {
+    const endpoint = `${method} /api/v1/${path}`;
+    const response = await handle(createApiRequest(token, method, path));
+    expect(response.status, endpoint).toBe(403);
+    expect(await response.json(), endpoint).toMatchObject({ code: "ACCOUNT_BANNED" });
+  }
+
+  await prisma.user.update({ where: { id: user.id }, data: { status: "ACTIVE" } });
+  expect((await getMe(createApiRequest(token, "GET", "me"))).status).toBe(200);
+
+  await prisma.apiToken.updateMany({ where: { userId: user.id }, data: { revokedAt: new Date() } });
+  expect((await getMe(createApiRequest(token, "GET", "me"))).status).toBe(401);
+});
+
+test("console players must be in the launch region to join the queue", async () => {
+  vi.stubEnv("LAUNCH_REGION_LOCK", "USA Pacific");
+  const player = await createTestUser({ region: "USA East" });
+  const token = await generateApiToken(player.id, "switch");
+
+  const blocked = await POST(createApiRequest(token, "POST", "lobby"));
+  expect(blocked.status).toBe(400);
+  expect((await blocked.json()).error).toContain("USA Pacific");
+  expect(await prisma.ratingLobbyEntry.count({ where: { userId: player.id } })).toBe(0);
+
+  await prisma.user.update({ where: { id: player.id }, data: { region: "USA Pacific" } });
+  const allowed = await POST(createApiRequest(token, "POST", "lobby"));
+  expect(allowed.status).toBe(200);
+  expect((await allowed.json()).entry.status).toBe("WAITING");
+});
+
+test("game actions enforce the launch region for authenticated players", async () => {
+  const { hostToken, matchId } = await createMatch();
+  vi.stubEnv("LAUNCH_REGION_LOCK", "USA Pacific");
+
+  const blocked = await postGameAction(hostToken, matchId, "start");
+  expect(blocked.status).toBe(400);
+  expect((await blocked.json()).error).toContain("USA Pacific");
+  expect(await prisma.matchGame.count({ where: { matchId } })).toBe(0);
+
+  vi.stubEnv("LAUNCH_REGION_LOCK", "USA East");
+  expect((await postGameAction(hostToken, matchId, "start")).status).toBe(200);
+});
+
+test.each([
+  { path: "chat", handle: sendChat, payload: { quickMessageIndex: 0 } },
+  { path: "game-action", handle: handleGameAction, payload: { action: "start" } },
+])("$path blocks a player banned after authentication", async ({ path, handle, payload }) => {
+  const { hostId, hostToken, matchId } = await createMatch();
+  const body = { matchId, ...payload };
+  const request = postRequest(hostToken, path, body);
+
+  // Apply the ban after token authentication and before the action runs.
+  vi.spyOn(request, "json").mockImplementationOnce(async () => {
+    await prisma.user.update({ where: { id: hostId }, data: { status: "BANNED" } });
+    return body;
+  });
+
+  const response = await handle(request);
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ code: "ACCOUNT_BANNED" });
+  expect(await prisma.matchComment.count({ where: { matchId } })).toBe(0);
+  expect(await prisma.matchGame.count({ where: { matchId } })).toBe(0);
+});
+
+test("quick chat uses the sender's slots and delivers each message once to the opponent", async () => {
+  const { matchId, hostId, hostToken, guestToken } = await createMatch();
+  const sender = await prisma.user.update({
+    where: { id: hostId },
+    data: { quickMessages: ["", "Good luck!", "", "Ready?"] },
+  });
+
+  const host = await getLobbyMatch(hostToken);
+  expect(host.chat.quickMessages).toEqual(["Hey!", "Good luck!", "gg!", "Ready?"]);
+  expect((await postChat(hostToken, matchId, 3)).status).toBe(200);
+
+  const sent = await getLobbyMatch(hostToken);
+  expect(sent.chat.messages).toMatchObject([{ body: "Ready?", author: sender.username, yours: true }]);
+  expect(sent.matchOptions.exitAction).toBe("cancel");
+
+  const guest = await getLobbyMatch(guestToken);
+  expect(guest.chat.reset).toBe(true);
+  expect(guest.chat.messages).toMatchObject([{ body: "Ready?", author: sender.username, yours: false }]);
+  expect(guest.chat.quickMessages).toEqual(["Hey!", "glhf!", "gg!", "ggs!"]);
+
+  const id = guest.chat.messages[0].id;
+  const cursor = { chatMatch: matchId, chatAfter: id, chatHash: chatIdsHash([id]) };
+  const unchanged = await getLobbyMatch(guestToken, cursor);
+  expect(unchanged.chat).toMatchObject({ reset: false, messages: [] });
+  expect(unchanged.matchOptions.exitAction).toBe("surrender");
+
+  await postChat(hostToken, matchId, 0);
+  const updated = await getLobbyMatch(guestToken, cursor);
+  expect(updated.chat).toMatchObject({ reset: false, messages: [{ body: "Hey!" }] });
+});
+
+test("a full chat window tracks late arrivals and keeps older opponent activity for cancellation", async () => {
+  const { matchId, hostId, guestId, guestToken } = await createMatch();
+  // Only the oldest message is from the opponent. It falls outside even the two pages read for a cursor.
+  const historySize = CHAT_HISTORY_LIMIT * 2 + 1;
+  const idWidth = String(historySize).length;
+  const ids = Array.from({ length: historySize }, (_, i) => String(i).padStart(idWidth, "0"));
+  const createdAt = new Date();
+
+  await prisma.matchComment.createMany({
+    data: ids.map((id, index) => ({
+      id, matchId, createdAt, authorId: index === 0 ? hostId : guestId, body: "hi",
+    })),
+  });
+
+  const currentPage = ids.slice(-CHAT_HISTORY_LIMIT);
+  const initial = await getLobbyMatch(guestToken);
+  expect(initial.chat.messages).toHaveLength(CHAT_HISTORY_LIMIT);
+  expect(initial.chat.messages[0].id).toBe(currentPage[0]);
+  expect(initial.matchOptions.exitAction).toBe("surrender");
+
+  const previousPage = ids.slice(-CHAT_HISTORY_LIMIT - 1, -1);
+  const previousLastId = previousPage[previousPage.length - 1];
+  const latestId = currentPage[currentPage.length - 1];
+  const match = await getLobbyMatch(guestToken, {
+    chatMatch: matchId,
+    chatAfter: previousLastId,
+    chatHash: chatIdsHash(previousPage),
+  });
+
+  expect(match.chat).toMatchObject({ reset: false, messages: [{ id: latestId }] });
+  expect(match.matchOptions.exitAction).toBe("surrender");
+
+  // The late write sorts between the last two messages already seen by the console.
+  const lateId = `${previousLastId}a`;
+  await prisma.matchComment.create({
+    data: { id: lateId, matchId, createdAt, authorId: guestId, body: "late" },
+  });
+
+  const refreshed = await getLobbyMatch(guestToken, {
+    chatMatch: matchId,
+    chatAfter: latestId,
+    chatHash: chatIdsHash(currentPage),
+  });
+
+  expect(refreshed.chat.reset).toBe(true);
+  expect(refreshed.chat.messages).toHaveLength(CHAT_HISTORY_LIMIT);
+  expect(refreshed.chat.messages[0].id).toBe(currentPage[1]);
+  expect(refreshed.chat.messages.slice(-2)).toMatchObject([{ id: lateId }, { id: latestId }]);
+});
+
+test("quick chat requires the player's current match and a valid slot", async () => {
+  const { matchId, hostToken } = await createMatch();
+  const outsider = await createTestUser();
+  const token = await generateApiToken(outsider.id, "switch");
+
+  expect((await postChat(token, matchId, 0)).status).toBe(404);
+  expect((await postChat(hostToken, "stale", 0)).status).toBe(404);
+  expect((await postChat(hostToken, matchId, -1)).status).toBe(400);
+  expect((await postChat(hostToken, matchId, 4)).status).toBe(400);
+  expect(await prisma.matchComment.count({ where: { matchId } })).toBe(0);
+});
+
+test("typed and quick messages share a per-player limit across matches", async () => {
+  const { hostToken, hostId, guestId, matchId } = await createMatch();
+  const previous = await prisma.ratingMatch.create({
+    data: { player1Id: hostId, player2Id: guestId, status: "CANCELLED", expiresAt: new Date() },
+  });
+
+  const messagesPerMinute = 15;
+  await prisma.matchComment.createMany({
+    data: Array.from({ length: messagesPerMinute - 2 }, () => ({
+      matchId: previous.id, authorId: hostId, body: "hi",
+    })),
+  });
+
+  await sendMatchComment(hostId, matchId, "Hello");
+  expect((await postChat(hostToken, matchId, 0)).status).toBe(200);
+
+  const blocked = await postChat(hostToken, matchId, 1);
+  expect(blocked.status).toBe(400);
+  expect((await blocked.json()).error).toContain("Too many requests");
+  expect(await prisma.matchComment.count({ where: { matchId } })).toBe(2);
+});
+
+test("each player can chat after the match until they leave", async () => {
+  const { matchId, hostId, guestId, hostToken, guestToken } = await createMatch();
+  await cancelTogether(matchId, hostId, guestId);
+
+  expect((await postChat(hostToken, matchId, 2)).status).toBe(200);
+  const guest = await getLobbyMatch(guestToken);
+  expect(guest.chat.messages).toMatchObject([{ body: "gg!", yours: false }]);
+
+  await leaveMatch(hostId, matchId);
+  const afterLeaving = await postChat(hostToken, matchId, 3);
+  expect(afterLeaving.status).toBe(400);
+  expect((await afterLeaving.json()).error).toContain("left this match");
+
+  expect((await postChat(guestToken, matchId, 2)).status).toBe(200);
+  await leaveMatch(guestId, matchId);
+  expect((await postChat(guestToken, matchId, 3)).status).toBe(400);
+  expect(await prisma.matchComment.count({ where: { matchId } })).toBe(2);
+});
 
 test("lobby polling retries pairing when players' rating ranges widen", async () => {
   const preferences = {
@@ -307,9 +536,12 @@ test("console players can report a connection problem", async () => {
   expect(reports[0]).toMatchObject({ reporterId: hostId, reportedUserId: guestId });
 });
 
-test("suspended console players cannot report connections", async () => {
+test("suspended console players can chat but cannot report connections", async () => {
   const { matchId, hostToken, hostId } = await createMatch();
   await prisma.user.update({ where: { id: hostId }, data: { status: "SUSPENDED" } });
+
+  expect((await postChat(hostToken, matchId, 0)).status).toBe(200);
+  expect(await prisma.matchComment.count({ where: { matchId, authorId: hostId } })).toBe(1);
 
   const response = await postGameAction(hostToken, matchId, "report-connection");
   expect(response.status).toBe(400);

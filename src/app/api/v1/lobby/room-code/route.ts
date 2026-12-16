@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
-import { resolveApiUser } from "@/lib/api-tokens";
+import { resolveApiUser } from "@/lib/api-auth";
 import { updateLobbyRoomCode } from "@/lib/lobby";
 
 export async function PATCH(request: Request) {
-  const userId = await resolveApiUser(request);
-  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await resolveApiUser(request);
+  if (!auth.ok) return auth.response;
+
+  const { userId } = auth;
 
   const body = await request.json().catch(() => ({}));
   const roomCode = typeof body?.roomCode === "string" ? body.roomCode : null;

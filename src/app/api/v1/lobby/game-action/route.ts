@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { MatchStatus } from "@/generated/prisma/enums";
-import { requireActiveUser, requireNotBanned } from "@/lib/account";
-import { resolveApiUser } from "@/lib/api-tokens";
+import { AccountBannedError, requireActiveUser, requireRankedAccess } from "@/lib/account";
+import { accountBannedResponse, resolveApiUser } from "@/lib/api-auth";
 import { getActiveLobbyEntry } from "@/lib/lobby";
 import { prisma } from "@/lib/db";
 import { getMatchActionSummary, isDisputedGame } from "@/lib/match-action-summary";
@@ -65,10 +65,10 @@ const requestSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function POST(request: Request) {
-  const userId = await resolveApiUser(request);
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await resolveApiUser(request);
+  if (!auth.ok) return auth.response;
+
+  const { userId } = auth;
 
   const body = await request.json().catch(() => null);
   const parsed = requestSchema.safeParse(body);
@@ -83,7 +83,14 @@ export async function POST(request: Request) {
   }
 
   try {
-    await requireNotBanned(userId);
+    // A ban can take effect while the request body and match are being loaded.
+    if (parsed.data.action === "report-connection") {
+      await requireActiveUser(userId);
+      await fileConnectionReport(userId, match.id);
+      return NextResponse.json({ ok: true });
+    }
+
+    await requireRankedAccess(userId);
 
     if (!("gameNumber" in parsed.data)) {
       switch (parsed.data.action) {
@@ -102,12 +109,8 @@ export async function POST(request: Request) {
         case "mutual-cancel":
           await requestMutualCancel(userId, match.id);
           break;
-
-        case "report-connection":
-          await requireActiveUser(userId);
-          await fileConnectionReport(userId, match.id);
-          break;
       }
+
       return NextResponse.json({ ok: true });
     }
 
@@ -223,9 +226,12 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ ok: true });
   } catch (error) {
-    if (error instanceof LocalizedError) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
-    }
-    throw error;
+    if (error instanceof AccountBannedError) return accountBannedResponse();
+    if (!(error instanceof LocalizedError)) throw error;
+
+    return NextResponse.json(
+      { error: error.message },
+      { status: 400 },
+    );
   }
 }

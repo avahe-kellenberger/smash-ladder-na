@@ -1,16 +1,24 @@
-import { prisma } from "@/lib/db";
+import { throwIfBanned } from "@/lib/account";
+import { enforceRateLimit, minutesAgo } from "@/lib/rate-limit";
+import { resolveQuickMessages } from "@/lib/quick-messages";
+import { prisma, TX_OPTIONS } from "@/lib/db";
 import { asLang } from "@/lib/lang";
 import { DEFAULT_LANG } from "@/lib/site";
+import type { User } from "@/generated/prisma/client";
 import type { UserRole } from "@/generated/prisma/enums";
 import { translateText } from "@/lib/translate";
 import type { Lang } from "@/lib/i18n";
 import { LocalizedError } from "@/lib/localized-error";
 
-export async function listMatchComments(userId: string, matchId: string) {
+const COMMENTS_PER_MINUTE = 15;
+const MAX_COMMENT_LENGTH = 500;
+
+async function getParticipant(userId: string, matchId: string) {
   const match = await prisma.ratingMatch.findUnique({
     where: { id: matchId },
-    select: { player1Id: true, player2Id: true },
+    select: { player1Id: true, player2Id: true, player1LeftAt: true, player2LeftAt: true },
   });
+
   if (!match) throw new LocalizedError({ en: "Match not found", es: "Partida no encontrada" });
   if (match.player1Id !== userId && match.player2Id !== userId) {
     throw new LocalizedError({
@@ -18,6 +26,12 @@ export async function listMatchComments(userId: string, matchId: string) {
       es: "No participas en esta partida",
     });
   }
+
+  return { leftAt: match.player1Id === userId ? match.player1LeftAt : match.player2LeftAt };
+}
+
+export async function listMatchComments(userId: string, matchId: string) {
+  await getParticipant(userId, matchId);
 
   const [comments, viewer] = await Promise.all([
     // Newest-first with a cap, reversed below: the whole thread was being
@@ -84,27 +98,57 @@ async function attachTranslation(comment: CommentWithAuthor, viewerId: string, v
   }
 }
 
-export async function postMatchComment(userId: string, matchId: string, body: string) {
-  const trimmed = body.trim().slice(0, 500);
-  if (!trimmed)
+function normalizeComment(text: string) {
+  const body = text.trim().slice(0, MAX_COMMENT_LENGTH);
+  if (!body) {
     throw new LocalizedError({
       en: "Comment can't be empty",
       es: "El comentario no puede estar vacío",
     });
+  }
+  return body;
+}
 
-  const match = await prisma.ratingMatch.findUnique({
-    where: { id: matchId },
-    select: { player1Id: true, player2Id: true },
-  });
-  if (!match) throw new LocalizedError({ en: "Match not found", es: "Partida no encontrada" });
-  if (match.player1Id !== userId && match.player2Id !== userId) {
+export async function sendMatchComment(
+  userId: string,
+  matchId: string,
+  message: string | { quickMessageIndex: number },
+) {
+  const participant = await getParticipant(userId, matchId);
+  if (participant.leftAt) {
     throw new LocalizedError({
-      en: "Not a participant in this match",
-      es: "No participas en esta partida",
+      en: "You have left this match.",
+      es: "Dejaste esta partida.",
     });
   }
 
-  await prisma.matchComment.create({ data: { matchId, authorId: userId, body: trimmed } });
+  await prisma.$transaction(async (tx) => {
+    // Read the sender under the same lock that serializes sends across matches.
+    // If a ban is in progress, this waits for it and checks the updated status.
+    const [sender] = await tx.$queryRaw<Pick<User, "status" | "quickMessages">[]>`
+      SELECT status::text, "quickMessages" FROM "User"
+      WHERE id = ${userId}
+      FOR NO KEY UPDATE
+    `;
+
+    throwIfBanned(sender.status);
+    const text = typeof message === "string"
+      ? message
+      : resolveQuickMessages(sender.quickMessages)[message.quickMessageIndex];
+
+    const body = normalizeComment(text);
+
+    // Count after acquiring the lock so the previous send is visible.
+    await enforceRateLimit({
+      count: () => tx.matchComment.count({
+        where: { authorId: userId, createdAt: { gt: minutesAgo(1) } },
+      }),
+      limit: COMMENTS_PER_MINUTE,
+      windowLabel: "minute",
+    });
+
+    await tx.matchComment.create({ data: { matchId, authorId: userId, body } });
+  }, TX_OPTIONS);
 }
 
 const TYPING_TIMEOUT_MS = 4_000;
@@ -127,9 +171,7 @@ export async function isOpponentTyping(matchId: string, userId: string) {
   return Date.now() - status.lastTypingAt.getTime() < TYPING_TIMEOUT_MS;
 }
 
-// Mod-only spectator path — unlike listMatchComments/postMatchComment, this
-// doesn't require the caller to be a participant. Callers (server actions/
-// pages) are responsible for the MOD/ADMIN role check.
+// Spectators need the MOD/ADMIN role check at the caller instead of match participation.
 export async function listMatchCommentsAsMod(matchId: string) {
   return prisma.matchComment.findMany({
     where: { matchId },
@@ -138,16 +180,12 @@ export async function listMatchCommentsAsMod(matchId: string) {
   });
 }
 
-export async function postMatchCommentAsMod(modUserId: string, matchId: string, body: string) {
-  const trimmed = body.trim().slice(0, 500);
-  if (!trimmed)
-    throw new LocalizedError({
-      en: "Comment can't be empty",
-      es: "El comentario no puede estar vacío",
-    });
+export async function postMatchCommentAsMod(modUserId: string, matchId: string, text: string) {
+  const body = normalizeComment(text);
   const match = await prisma.ratingMatch.findUnique({ where: { id: matchId }, select: { id: true } });
   if (!match) throw new LocalizedError({ en: "Match not found", es: "Partida no encontrada" });
+
   await prisma.matchComment.create({
-    data: { matchId, authorId: modUserId, body: `[Mod] ${trimmed}` },
+    data: { matchId, authorId: modUserId, body: `[Mod] ${body}` },
   });
 }

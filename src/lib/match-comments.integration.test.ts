@@ -4,7 +4,7 @@ import {
   listMatchCommentsAsMod,
   postMatchCommentAsMod,
   listMatchComments,
-  postMatchComment,
+  sendMatchComment,
 } from "@/lib/match-comments";
 import { createTestUser } from "@/test/factories";
 
@@ -14,6 +14,36 @@ async function createMatch(p1: string, p2: string) {
   });
 }
 
+it("blocks typed comments from a banned participant", async () => {
+  const player = await createTestUser({ status: "BANNED" });
+  const opponent = await createTestUser();
+  const match = await createMatch(player.id, opponent.id);
+
+  await expect(sendMatchComment(player.id, match.id, "hello")).rejects.toThrow("banned");
+  expect(await prisma.matchComment.count({ where: { matchId: match.id } })).toBe(0);
+});
+
+it("allows only one simultaneous send when a player has one message left for the minute", async () => {
+  const { id: authorId } = await createTestUser();
+  const opponent = await createTestUser();
+  const { id: matchId } = await createMatch(authorId, opponent.id);
+  const messagesPerMinute = 15;
+
+  await prisma.matchComment.createMany({
+    data: Array.from({ length: messagesPerMinute - 1 }, () => ({ matchId, authorId, body: "hello" })),
+  });
+
+  const results = await Promise.allSettled([
+    sendMatchComment(authorId, matchId, "Good luck"),
+    sendMatchComment(authorId, matchId, { quickMessageIndex: 1 }),
+  ]);
+
+  const failures = results.filter((result) => result.status === "rejected");
+  expect(failures).toHaveLength(1);
+  expect(failures[0].reason.message).toContain("Too many requests");
+  expect(await prisma.matchComment.count({ where: { authorId } })).toBe(messagesPerMinute);
+});
+
 describe("postMatchCommentAsMod / listMatchCommentsAsMod", () => {
   it("lets a mod (non-participant) post and read a match's comments", async () => {
     const p1 = await createTestUser();
@@ -21,12 +51,12 @@ describe("postMatchCommentAsMod / listMatchCommentsAsMod", () => {
     const mod = await createTestUser();
     const match = await createMatch(p1.id, p2.id);
 
-    await postMatchCommentAsMod(mod.id, match.id, "please behave");
+    await postMatchCommentAsMod(mod.id, match.id, "  please behave  ");
 
     const comments = await listMatchCommentsAsMod(match.id);
     expect(comments).toHaveLength(1);
     expect(comments[0].authorId).toBe(mod.id);
-    expect(comments[0].body).toContain("please behave");
+    expect(comments[0].body).toBe("[Mod] please behave");
   });
 });
 
@@ -47,10 +77,11 @@ describe("listMatchComments translation", () => {
     const viewer = await createTestUser({ preferredLanguage: "es" });
     const opponent = await createTestUser();
     const match = await createMatch(viewer.id, opponent.id);
-    await postMatchComment(viewer.id, match.id, "hola");
+    await sendMatchComment(viewer.id, match.id, "  hola  ");
 
     const comments = await listMatchComments(viewer.id, match.id);
 
+    expect(comments[0].body).toBe("hola");
     expect(comments[0].translatedBody).toBeNull();
   });
 
@@ -64,7 +95,7 @@ describe("listMatchComments translation", () => {
     const viewer = await createTestUser({ preferredLanguage: "en" });
     const opponent = await createTestUser({ preferredLanguage: "en" });
     const match = await createMatch(viewer.id, opponent.id);
-    await postMatchComment(opponent.id, match.id, "hola");
+    await sendMatchComment(opponent.id, match.id, "hola");
 
     const comments = await listMatchComments(viewer.id, match.id);
 
@@ -79,7 +110,7 @@ describe("listMatchComments translation", () => {
     const viewer = await createTestUser({ preferredLanguage: "es" });
     const opponent = await createTestUser();
     const match = await createMatch(viewer.id, opponent.id);
-    await postMatchComment(opponent.id, match.id, "hello");
+    await sendMatchComment(opponent.id, match.id, "hello");
 
     await listMatchComments(viewer.id, match.id);
     const secondRead = await listMatchComments(viewer.id, match.id);
@@ -95,7 +126,7 @@ describe("listMatchComments translation", () => {
     const viewer = await createTestUser({ preferredLanguage: "es" });
     const opponent = await createTestUser();
     const match = await createMatch(viewer.id, opponent.id);
-    await postMatchComment(opponent.id, match.id, "hello");
+    await sendMatchComment(opponent.id, match.id, "hello");
 
     const comments = await listMatchComments(viewer.id, match.id);
 

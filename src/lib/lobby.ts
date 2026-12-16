@@ -1,4 +1,5 @@
 import { after } from "next/server";
+import { requireRegionUnlocked } from "@/lib/account";
 import { asLang, type Lang } from "@/lib/lang";
 import { prisma, TX_OPTIONS, withTransientRetry } from "@/lib/db";
 import { Prisma, type RatingMatch } from "@/generated/prisma/client";
@@ -8,7 +9,7 @@ import { regionReachAllows, regionReachFilter } from "@/lib/regions";
 import { blockPairKey, getAllBlockedPairKeys, getBlockedEitherWayIds } from "@/lib/blocks";
 import { queueGames, queueRating } from "@/lib/rating-track";
 import { MAX_REMATCH_COOLDOWN_HOURS, rematchCooldownAllows } from "@/lib/rematch-cooldown";
-import { MATCH_TTL_MS, getMatchGames } from "@/lib/match-games";
+import { MATCH_TTL_MS, resolveStaleGameActions } from "@/lib/match-games";
 import { notifyMatchFoundToUsers, notifyQueueOpportunitySubscribers } from "@/lib/push-server";
 import {
   ratingGapAllows,
@@ -241,21 +242,14 @@ export async function getActiveLobbyEntry(userId: string) {
   // same as not being in the queue instead of rendering a dead end.
   if (!match) return null;
 
-  // The in-session auto-forfeit resolvers (stale character pick, hanging
-  // game report) are lazy — they only run on a getMatchGames call — and
-  // they're what flips a live match to CONFIRMED mid-flight. Resolve before
-  // reading the match back, or a match that just auto-resolved on this very
-  // read still looks in-progress to the lobby: PairedView's ended-state
-  // check would be skipped and the winner offered "start the next game" on
-  // a set that's actually over (game 5's character-pick timeout showed
-  // "Start Game 6 stage striking" instead of the confirmed result) until a
-  // later poll happened to re-read the now-CONFIRMED row.
+  // A timeout can finish the set during this poll. Read the match again after
+  // resolving it so neither player gets offered another game on a finished set.
   if (
     match.status !== MatchStatus.CONFIRMED &&
     match.status !== MatchStatus.CANCELLED &&
     match.status !== MatchStatus.EXPIRED
   ) {
-    await getMatchGames(match.id);
+    await resolveStaleGameActions(match.id);
     const resolved = (await getUnresolvedMatchForUser(userId)) ?? (await getLatestMatchForUser(userId));
     if (!resolved) return null; // orphaned between the two reads — same as above
     return { ...entry, match: resolved };
@@ -609,6 +603,9 @@ export async function joinLobbyAndTryPair(
     getBlockedEitherWayIds(userId),
     getRecentOpponentTimestamps(userId),
   ]);
+
+  requireRegionUnlocked(me.region);
+
   // A resolved (CONFIRMED/DISPUTED) match no longer blocks requeueing, even
   // though its RatingLobbyEntry rows are still sitting there as PAIRED.
   if (unresolvedMatch) return getActiveLobbyEntry(userId);
@@ -649,9 +646,7 @@ export async function joinLobbyAndTryPair(
 
   // Where matching is same-or-nearby-region, a region has to be set first so
   // there is something to compare, and either side's own match distance
-  // setting can widen or narrow how far that reaches. Where it isn't (see
-  // DISTANCE_MATCHMAKING), region is a profile attribute and never blocks a
-  // join — demanding one would be asking for a value nothing then reads.
+  // setting can widen or narrow how far that reaches.
   const myRegion = me.region;
   if (DISTANCE_MATCHMAKING && !myRegion) {
     throw new LocalizedError({

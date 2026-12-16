@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
-import { resolveApiUser } from "@/lib/api-tokens";
+import { resolveApiUser } from "@/lib/api-auth";
 import { createTestUser } from "@/test/factories";
 import {
   confirmConsoleTokenSaved,
@@ -29,7 +29,8 @@ describe("console linking", () => {
     const request = new Request("https://example.com/api/v1/me", {
       headers: { Authorization: `Bearer ${status.api_token}` },
     });
-    expect(await resolveApiUser(request)).toBe(user.id);
+
+    expect(await resolveApiUser(request)).toEqual({ ok: true, userId: user.id });
     expect(await confirmConsoleTokenSaved(link.code, otherDeviceSecret)).toBe(false);
     expect(await confirmConsoleTokenSaved(link.code, deviceSecret)).toBe(true);
     expect(await getConsoleLinkStatus(link.code, deviceSecret)).toBeNull();
@@ -45,6 +46,14 @@ describe("console linking", () => {
     await prisma.consoleLink.update({ where: { code: link.code }, data: { expiresAt: new Date(0) } });
     await expect(linkConsoleToAccount(link.code, user.id)).rejects.toThrow();
     expect(await getConsoleLinkStatus(link.code, deviceSecret)).toBeNull();
+  });
+
+  it("leaves the code pending when a banned user tries to claim it", async () => {
+    const user = await createTestUser({ status: "BANNED" });
+    const link = await createConsoleLink(deviceSecret, null);
+
+    await expect(linkConsoleToAccount(link.code, user.id)).rejects.toThrow("banned");
+    expect(await getConsoleLinkStatus(link.code, deviceSecret)).toEqual({ state: "pending" });
   });
 
   it("allows only one account to claim a code concurrently", async () => {

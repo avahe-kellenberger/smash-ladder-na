@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
-import { resolveApiUser } from "@/lib/api-tokens";
+import { resolveApiUser } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { formatRating } from "@/lib/rating-format";
 import { isRatingVisible } from "@/lib/rank-tier";
 
 export async function GET(request: Request) {
-  const userId = await resolveApiUser(request);
-  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await resolveApiUser(request);
+  if (!auth.ok) return auth.response;
+
+  const { userId } = auth;
 
   const me = await prisma.user.findUnique({
     where: { id: userId },

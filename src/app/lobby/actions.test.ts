@@ -18,7 +18,7 @@ vi.mock("@/lib/lobby", async (importOriginal) => ({
 }));
 vi.mock("@/lib/account", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/account")>()),
-  requireNotBanned: vi.fn(),
+  requireRankedAccess: vi.fn(),
 }));
 vi.mock("@/lib/match-games", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/match-games")>()),

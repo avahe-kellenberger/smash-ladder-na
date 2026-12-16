@@ -150,27 +150,45 @@ export function getRoomHostId(match: {
 // stage, or commenting — a real incident had an opponent set the code then
 // vanish, converting what should've been a free cancel into a ~100-point
 // surrender loss the moment the other side tried to back out.
-export async function hasOpponentEngaged(
-  matchId: string,
-  opponentId: string,
-  gameOne?: MatchGame | null,
-): Promise<boolean> {
-  // An explicit null means the caller already checked that game 1 does not exist.
-  const [comment, game] = await Promise.all([
-    prisma.matchComment.findFirst({ where: { matchId, authorId: opponentId } }),
-    gameOne === undefined ? prisma.matchGame.findFirst({ where: { matchId, gameNumber: 1 } }) : gameOne,
+export async function hasOpponentEngaged(matchId: string, opponentId: string) {
+  const [commented, game] = await Promise.all([
+    hasOpponentCommented(matchId, opponentId),
+    prisma.matchGame.findUnique({ where: { matchId_gameNumber: { matchId, gameNumber: 1 } } }),
   ]);
-  if (comment) return true;
-  if (!game) return false;
 
-  const opponentIsActorA = game.actorAId === opponentId;
-  const opponentCharacterLocked = opponentIsActorA ? game.actorACharacter !== null : game.actorBCharacter !== null;
-  if (opponentCharacterLocked) return true;
+  return opponentActivityBlocksCancel(opponentId, game, commented);
+}
+
+export async function hasOpponentCommented(matchId: string, opponentId: string) {
+  const comment = await prisma.matchComment.findFirst({
+    where: { matchId, authorId: opponentId },
+    select: { id: true },
+  });
+
+  return comment !== null;
+}
+
+export function hasDecidedOrReportedGame(games: MatchGame[]) {
+  return games.some((game) => game.winnerId !== null || game.reportedById !== null);
+}
+
+export function opponentActivityBlocksCancel(
+  opponentId: string,
+  gameOne: MatchGame | null,
+  opponentCommented: boolean,
+) {
+  if (opponentCommented) return true;
+  if (!gameOne) return false;
+
+  const opponentIsActorA = gameOne.actorAId === opponentId;
+  const character = opponentIsActorA ? gameOne.actorACharacter : gameOne.actorBCharacter;
+  if (character !== null) return true;
 
   // actorA always strikes first (see actorForStrike in lib/match-games.ts) —
   // struckStages.length past actorA's own strike count means actorB has
   // struck at least once.
-  return opponentIsActorA ? game.struckStages.length > 0 : game.struckStages.length > game.actorAStrikes;
+  const priorStrikes = opponentIsActorA ? 0 : gameOne.actorAStrikes;
+  return gameOne.struckStages.length > priorStrikes;
 }
 
 // Either player can back out unilaterally while the set is still in

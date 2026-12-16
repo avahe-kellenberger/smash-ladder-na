@@ -49,26 +49,3 @@ export async function revokeApiToken(userId: string, tokenId: string) {
     data: { revokedAt: new Date() },
   });
 }
-
-// Resolves the Authorization: Bearer <token> header on an /api/v1/* request
-// to the player it belongs to, or null if missing/invalid/revoked.
-export async function resolveApiUser(request: Request): Promise<string | null> {
-  const header = request.headers.get("authorization");
-  if (!header?.startsWith("Bearer ")) return null;
-  const rawToken = header.slice("Bearer ".length).trim();
-  if (!rawToken) return null;
-
-  const token = await prisma.apiToken.findUnique({
-    where: { tokenHash: hashToken(rawToken) },
-    select: { userId: true, revokedAt: true },
-  });
-  if (!token || token.revokedAt) return null;
-
-  // Best-effort, same reasoning as auth.ts's lastSignInAt — must never block
-  // or fail the actual request just because this bookkeeping write hiccups.
-  prisma.apiToken
-    .update({ where: { tokenHash: hashToken(rawToken) }, data: { lastUsedAt: new Date() } })
-    .catch(() => { });
-
-  return token.userId;
-}

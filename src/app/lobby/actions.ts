@@ -8,7 +8,7 @@ import { MatchMode } from "@/generated/prisma/enums";
 import { cancelLobbyEntry, joinLobbyAndTryPair, setMatchRoomCode, updateLobbyRoomCode } from "@/lib/lobby";
 import {
   requireActiveUser,
-  requireNotBanned,
+  requireRankedAccess,
   setAvoidPracticeOpponents,
   setMaxMatchDistance,
   setMaxRatingGap,
@@ -34,7 +34,7 @@ import {
   unstrikeLastGameStage,
   withdrawProposedStage,
 } from "@/lib/match-games";
-import { postMatchComment } from "@/lib/match-comments";
+import { sendMatchComment } from "@/lib/match-comments";
 import { cancelMatch, leaveMatch, requestMutualCancel, requestRematch, surrenderMatch } from "@/lib/matches";
 import { requestDisputeResolution } from "@/lib/disputes";
 import { fileConnectionReport, fileMatchReport } from "@/lib/reports";
@@ -103,7 +103,7 @@ export async function joinLobby(_prevState: JoinLobbyState, formData: FormData):
   const existingRoomCode = String(formData.get("existingRoomCode") ?? "").trim() || null;
   let error: string | null = null;
   try {
-    await requireNotBanned(userId); // ranked play stays open at Level-1 (SUSPENDED)
+    await requireRankedAccess(userId);
     await enforceRateLimit({
       count: () => prisma.ratingLobbyEntry.count({ where: { userId, joinedAt: { gt: minutesAgo(1) } } }),
       limit: 5,
@@ -141,7 +141,7 @@ export async function submitRoomCode(
   const userId = await requireUserId();
   const roomCode = String(formData.get("roomCode") ?? "").trim();
   try {
-    await requireNotBanned(userId); // still a ranked-lobby action, mid-match
+    await requireRankedAccess(userId);
     const match = await prisma.ratingMatch.findUnique({ where: { id: matchId } });
     await setMatchRoomCode(userId, match, roomCode);
   } catch (err) {
@@ -168,77 +168,77 @@ export async function updateLobbyRoomCodeAction(_prevState: RoomCodeState, formD
 
 export async function beginFirstGame(matchId: string) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await startFirstGame(userId, matchId);
   revalidatePath("/lobby");
 }
 
 export async function strikeStage(matchId: string, gameNumber: number, stage: string) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => strikeGameStage(userId, matchId, gameNumber, stage));
   revalidatePath("/lobby");
 }
 
 export async function unstrikeStage(matchId: string, gameNumber: number) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => unstrikeLastGameStage(userId, matchId, gameNumber));
   revalidatePath("/lobby");
 }
 
 export async function sameBansStrike(matchId: string, gameNumber: number) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => strikeSameBans(userId, matchId, gameNumber));
   revalidatePath("/lobby");
 }
 
 export async function pickStage(matchId: string, gameNumber: number, stage: string) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => pickGameStage(userId, matchId, gameNumber, stage));
   revalidatePath("/lobby");
 }
 
 export async function runItBack(matchId: string, gameNumber: number) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => pickSameStage(userId, matchId, gameNumber));
   revalidatePath("/lobby");
 }
 
 export async function proposeStage(matchId: string, gameNumber: number, stage: string) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => proposeGameStage(userId, matchId, gameNumber, stage));
   revalidatePath("/lobby");
 }
 
 export async function withdrawStageProposal(matchId: string, gameNumber: number) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => withdrawProposedStage(userId, matchId, gameNumber));
   revalidatePath("/lobby");
 }
 
 export async function declineStageProposal(matchId: string, gameNumber: number) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => declineProposedStage(userId, matchId, gameNumber));
   revalidatePath("/lobby");
 }
 
 export async function acceptStageProposal(matchId: string, gameNumber: number, expectedStage: string) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => acceptProposedStage(userId, matchId, gameNumber, expectedStage));
   revalidatePath("/lobby");
 }
 
 export async function pickCharacter(matchId: string, gameNumber: number, formData: FormData) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   const character = String(formData.get("character") ?? "");
   const moveset = String(formData.get("moveset") ?? "");
   await ignoringStaleGameRaces(() => pickGameCharacter(userId, matchId, gameNumber, character, moveset));
@@ -247,7 +247,7 @@ export async function pickCharacter(matchId: string, gameNumber: number, formDat
 
 export async function reportGame(matchId: string, gameNumber: number, won: boolean) {
   const userId = await requireUserId();
-  await requireNotBanned(userId); // must still be able to close out ranked matches at Level-1
+  await requireRankedAccess(userId);
   // Ignored duplicates/races: re-clicking after already reporting, or the
   // game moving to contested/escalated/decided between render and click —
   // the page re-renders the authoritative state either way.
@@ -259,7 +259,7 @@ export async function reportGame(matchId: string, gameNumber: number, won: boole
 // straight to mod review.
 export async function disputeGame(matchId: string, gameNumber: number) {
   const userId = await requireUserId();
-  await requireNotBanned(userId);
+  await requireRankedAccess(userId);
   await ignoringStaleGameRaces(() => escalateGameDispute(userId, matchId, gameNumber));
   revalidatePath("/lobby");
 }
@@ -327,12 +327,7 @@ export async function sendMatchCommentAction(
   const body = String(formData.get("body") ?? "").trim();
   if (!body) return { error: null };
   try {
-    await enforceRateLimit({
-      count: () => prisma.matchComment.count({ where: { authorId: userId, createdAt: { gt: minutesAgo(1) } } }),
-      limit: 15,
-      windowLabel: "minute",
-    });
-    await postMatchComment(userId, matchId, body);
+    await sendMatchComment(userId, matchId, body);
   } catch (err) {
     return { error: errorMessage(err, await getLang()) };
   }

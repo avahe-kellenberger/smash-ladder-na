@@ -35,6 +35,7 @@ import {
   CANCEL_GRACE_PERIOD_SECONDS,
   getRoomHostId,
   getUnresolvedMatchForUser,
+  hasDecidedOrReportedGame,
   hasOpponentEngaged,
 } from "@/lib/matches";
 import { shouldPollLobby } from "@/lib/lobby-poll";
@@ -1108,7 +1109,7 @@ async function PairedView({
   // outright (see its gameInProgress check) — surrenderMatch isn't, so the
   // button always means "surrender" from that point on, no need to spend a
   // query re-checking opponent engagement.
-  const gameDecided = games.some((g) => g.winnerId !== null || g.reportedById !== null);
+  const gameDecided = hasDecidedOrReportedGame(games);
   const opponentEngaged = gameDecided ? true : await hasOpponentEngaged(match.id, opponent.id);
 
   const chat = (

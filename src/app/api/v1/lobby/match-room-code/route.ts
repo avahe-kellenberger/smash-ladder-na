@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { resolveApiUser } from "@/lib/api-tokens";
+import { resolveApiUser } from "@/lib/api-auth";
 import { MatchStatus } from "@/generated/prisma/enums";
 import { getActiveLobbyEntry, setMatchRoomCode } from "@/lib/lobby";
 import { LocalizedError } from "@/lib/localized-error";
@@ -11,13 +11,10 @@ const roomCodeRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const userId = await resolveApiUser(request);
-  if (!userId) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401 }
-    );
-  }
+  const auth = await resolveApiUser(request);
+  if (!auth.ok) return auth.response;
+
+  const { userId } = auth;
 
   let body;
   try {

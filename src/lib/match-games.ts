@@ -418,7 +418,7 @@ async function autoResolveStaleGameReport(match: {
   ]);
 }
 
-export async function getMatchGames(matchId: string) {
+export async function resolveStaleGameActions(matchId: string) {
   await autoResolveStaleTurn(matchId);
   const match = await prisma.ratingMatch.findUnique({
     where: { id: matchId },
@@ -428,6 +428,10 @@ export async function getMatchGames(matchId: string) {
     await autoResolveStaleCharacterPick(match);
     await autoResolveStaleGameReport(match);
   }
+}
+
+export async function getMatchGames(matchId: string) {
+  await resolveStaleGameActions(matchId);
   return prisma.matchGame.findMany({ where: { matchId }, orderBy: { gameNumber: "asc" } });
 }
 
